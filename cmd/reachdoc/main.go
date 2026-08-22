@@ -51,10 +51,15 @@ type options struct {
 	publicV6        netip.Addr
 	color           string
 	proxyRanges     string
+	preset          string
+	presetFile      string
+	listPresets     bool
 	showVersion     bool
 
 	parsedTarget checks.Target
 	proxyTable   *netprobe.ProxyTable
+	presets      *checks.PresetSet
+	presetDef    *checks.Preset
 }
 
 func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
@@ -69,6 +74,10 @@ func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
 	}
 	if opts.showVersion {
 		fmt.Fprintf(stdout, "reachdoc %s\n", netprobe.Version)
+		return report.ExitOK
+	}
+	if opts.listPresets {
+		writePresets(stdout, opts.presets)
 		return report.ExitOK
 	}
 
@@ -158,12 +167,32 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&publicIP, "public-ip", "", "your public `address`(es), comma separated, instead of discovering them")
 	fs.StringVar(&opts.color, "color", "auto", "colourise the report: `auto`, always or never")
 	fs.StringVar(&opts.proxyRanges, "proxy-ranges", "", "JSON `file` of extra reverse-proxy or CDN address ranges, consulted before the built-in table")
+	fs.StringVar(&opts.preset, "preset", "", "the `service` being diagnosed: its default port, and the failures peculiar to it")
+	fs.StringVar(&opts.presetFile, "preset-file", "", "JSON `file` of your own service presets, which override the built-in ones by name")
+	fs.BoolVar(&opts.listPresets, "list-presets", false, "print the known service presets and exit")
 	fs.BoolVar(&opts.showVersion, "version", false, "print the version and exit")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
 	if opts.showVersion {
+		return opts, nil
+	}
+
+	opts.presets = checks.DefaultPresets()
+	if opts.presetFile != "" {
+		if err := addPresetFile(opts.presets, opts.presetFile); err != nil {
+			return nil, err
+		}
+	}
+	if opts.preset != "" {
+		var ok bool
+		if opts.presetDef, ok = opts.presets.Lookup(opts.preset); !ok {
+			return nil, fmt.Errorf("--preset %q is not a service reachdoc knows; the ones it does are %s (--list-presets shows them, --preset-file adds your own)",
+				opts.preset, strings.Join(opts.presets.Names(), ", "))
+		}
+	}
+	if opts.listPresets {
 		return opts, nil
 	}
 
@@ -196,6 +225,9 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	if opts.parsedTarget, err = checks.ParseTarget(opts.target, opts.port); err != nil {
 		return nil, err
 	}
+	// A preset supplies the port and scheme the target did not name. What the
+	// user typed always wins.
+	opts.parsedTarget = checks.ApplyPreset(opts.parsedTarget, opts.presetDef)
 	if wanIP != "" {
 		if opts.wanIP, err = netip.ParseAddr(strings.TrimSpace(wanIP)); err != nil {
 			return nil, fmt.Errorf("--wan-ip: %w", err)
@@ -215,6 +247,24 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 		}
 	}
 	return opts, nil
+}
+
+// addPresetFile loads a user's own service presets into the set, where they
+// replace a built-in of the same name.
+func addPresetFile(set *checks.PresetSet, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("--preset-file: %w", err)
+	}
+	defer f.Close()
+	presets, err := checks.LoadPresets(f)
+	if err != nil {
+		return fmt.Errorf("--preset-file %s: %w", path, err)
+	}
+	for _, p := range presets {
+		set.Add(p)
+	}
+	return nil
 }
 
 // readProxyTable loads a user's own reverse-proxy ranges and puts them in
@@ -274,6 +324,7 @@ func newSystemEnv(opts *options) (*checks.Env, error) {
 		GOOS:           runtime.GOOS,
 		Now:            time.Now,
 		ProxyRanges:    opts.proxyTable,
+		Preset:         opts.presetDef,
 		Dialer:         dialer,
 		HTTP:           httpClient,
 		Interfaces:     netprobe.SystemInterfaces{},
@@ -411,6 +462,22 @@ func withDefaultPort(server, port string) (string, error) {
 		return net.JoinHostPort(strings.Trim(server, "[]"), port), nil
 	}
 	return "", err
+}
+
+// writePresets prints the preset table for --list-presets.
+func writePresets(w io.Writer, set *checks.PresetSet) {
+	fmt.Fprintln(w, "reachdoc knows these services. Name one with --preset.")
+	fmt.Fprintln(w)
+	for _, p := range set.All() {
+		fmt.Fprintf(w, "  %-16s %-17s %-6s %s\n", p.Name, p.PortsCSV(), p.Scheme, p.Summary)
+		if len(p.Aliases) > 0 {
+			fmt.Fprintf(w, "  %-16s also known as %s\n", "", strings.Join(p.Aliases, ", "))
+		}
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Each one knows its default ports and the failures peculiar to it: the")
+	fmt.Fprintln(w, "configuration mistakes that answer the packet and refuse the request.")
+	fmt.Fprintln(w, "--preset-file FILE adds your own, and overrides a built-in of the same name.")
 }
 
 // useColor decides whether to emit ANSI sequences. NO_COLOR is honoured

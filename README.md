@@ -82,9 +82,10 @@ $ reachdoc http://127.0.0.1:8096
 reachdoc 0.1.0  https://github.com/johan-becker/reachdoc
 Diagnosing http://127.0.0.1:8096/
 
+ -  Service preset              No service preset was named.
  x  Local listener              Port 8096 is bound to loopback only, so nothing outside this
                                 machine can reach it.
-        Found: 127.0.0.1:8096 (Python, pid 58009)
+        Found: 127.0.0.1:8096 (Python, pid 59282)
         A socket bound to 127.0.0.1 or ::1 accepts connections from this machine and from
         nothing else: not from another machine on your LAN, and not from the internet.
         This is the most common self-hosting mistake by a wide margin. No port forward, firewall
@@ -131,7 +132,7 @@ MOST LIKELY CAUSE
        front), point reachdoc at the reverse proxy's port instead: that is the port the outside
        world actually connects to.
 
-17 checks, 1 failed, 16 not run  (exit 1)
+18 checks, 1 failed, 17 not run  (exit 1)
 ```
 
 Nothing after step 1 ran, because nothing after step 1 could have told the truth. Pass
@@ -197,7 +198,11 @@ families, including `::ffff:100.64.0.0` style IPv4-in-IPv6 forms and both edges 
 RFC 6598. When IPv6 works end to end, CGNAT is reported as a warning rather than a
 failure, because IPv6 is the way out of it.
 
-## 5. The seventeen checks
+## 5. The seventeen checks, and the preset in front of them
+
+Step 0 is `--preset`, which is not a network check at all: it names the service being
+diagnosed, supplies its default port and scheme, and carries the failures peculiar to
+*that* service. Section 5.1 covers it. The seventeen after it walk the packet.
 
 | # | Step | What it establishes |
 |---|------|---------------------|
@@ -222,6 +227,57 @@ failure, because IPv6 is the way out of it.
 Steps 15 and 16 are skipped for a plain TCP target, steps 13 and 14 for an address
 literal, and step 11 unless `--external` is given. A skipped step says so and never
 counts as a pass.
+
+### 5.1 Service presets
+
+Every step above answers *can a packet get there*. `--preset` answers the question that
+comes next every single time: the packet arrived, the service answered it, and the
+service refused the request. Those failures look exactly like unreachability and are
+none of it.
+
+```sh
+reachdoc --preset nextcloud cloud.example.com     # 443, https, and the trusted_domains trap
+reachdoc --preset jellyfin media.example.com      # 8096, http, and the published server URL
+reachdoc --list-presets                           # all of them
+```
+
+| `--preset` | Ports | What it knows |
+| --- | --- | --- |
+| `nextcloud` | 443, 80 | `trusted_domains` — an unlisted Host header gets "Access through untrusted domain" instead of the login page. `overwriteprotocol`, `trusted_proxies`. |
+| `jellyfin` | 8096, 8920 | The published server URL handed to remote clients, WebSocket upgrades through the proxy, known proxies. |
+| `immich` | 2283 | nginx's 1 MB `client_max_body_size` — everything works and every video upload fails. The mobile app's server endpoint. |
+| `home-assistant` | 8123 | `use_x_forwarded_for` **and** `trusted_proxies`; without both, every request through a proxy is a 400. `external_url`. |
+| `plex` | 32400 | Plex's own relay makes a broken port forward look like a working one, at a few megabits. Remote Access, custom access URLs. |
+| `vaultwarden` | 443, 80, 8080 | Browsers refuse the crypto APIs outside a secure context, so over plain HTTP the login silently fails. `DOMAIN`, WebSockets. |
+| `gitea` | 3000, 22 | `ROOT_URL` — a perfect web interface handing out unusable clone URLs. SSH is a second port and a second forward. |
+| `minecraft` | 25565 | An empty `server-ip=`, the `_minecraft._tcp` SRV record, and that Bedrock is UDP and out of scope. |
+
+A preset is a default, never an override: a port or a scheme you typed always wins, so
+`--preset jellyfin media.example.com:9096` diagnoses 9096 and says that 9096 is not one
+of Jellyfin's ports. The step warns when the port is unexpected or when a TLS service is
+being diagnosed over plain HTTP; otherwise it passes, and its advice appears under the
+verdict when nothing else in the chain is broken — which is precisely when the service's
+own configuration is the last suspect standing.
+
+`--preset-file FILE` adds your own, and replaces a built-in of the same name:
+
+```json
+{
+  "presets": [
+    {
+      "name": "paperless",
+      "aliases": ["paperless-ngx"],
+      "ports": [8000],
+      "scheme": "http",
+      "summary": "Paperless-ngx document archive",
+      "gotchas": ["PAPERLESS_URL has to name the external address, or every upload is rejected as a CSRF failure while the site itself works."],
+      "fix": ["Set PAPERLESS_URL=https://docs.example.com in docker-compose.yml, then restart."]
+    }
+  ]
+}
+```
+
+A preset with no `gotchas` is rejected: knowing a port number is not worth a flag.
 
 ## 6. How it works
 
@@ -321,9 +377,10 @@ by `openssl req -x509`:
 ### Target
 
 ```sh
-reachdoc media.example.com:8096          # host and port
-reachdoc https://media.example.com       # a URL: adds the TLS and HTTP steps
-reachdoc --port 22 192.168.1.50          # an address and an explicit port
+reachdoc media.example.com:8096                # host and port
+reachdoc https://media.example.com             # a URL: adds the TLS and HTTP steps
+reachdoc --port 22 192.168.1.50                # an address and an explicit port
+reachdoc --preset jellyfin media.example.com   # the service's own port, and its gotchas
 ```
 
 A bare name with no port means `https://name:443`. Ports 80 and 8080 imply HTTP, 443
@@ -345,6 +402,9 @@ steps skipped. Pass a URL to be explicit.
 | `--compare-resolver SERVER` | `1.1.1.1:53` | second opinion, to spot split horizon; `off` disables it |
 | `--wan-ip ADDRESS` | none | the WAN address from the router's status page |
 | `--public-ip ADDRESS` | discovered | your public address(es), comma separated, instead of discovering them |
+| `--preset NAME` | none | the service being diagnosed: its default port and scheme, and the failures peculiar to it |
+| `--preset-file FILE` | none | JSON file of your own service presets, replacing built-ins by name |
+| `--list-presets` | | print the known presets and exit |
 | `--proxy-ranges FILE` | none | JSON file of extra reverse-proxy or CDN ranges, consulted before the built-in table |
 | `--color MODE` | `auto` | `auto`, `always` or `never`; `NO_COLOR` overrides it |
 | `--version` | | print the version and exit |
@@ -393,6 +453,7 @@ result has no `facts` and `.results[] | .facts.x` is `null` for it. `summary` an
 
 ```console
 $ reachdoc --json ... | jq -r '.results[] | "\(.status)\t\(.id)"'
+skip	service
 pass	local_listener
 warn	local_firewall
 pass	host_interfaces
@@ -426,11 +487,11 @@ $ reachdoc --json ... | jq '{tool, version, schema_version, target, summary, exi
     "path": "/"
   },
   "summary": {
-    "total": 17,
+    "total": 18,
     "pass": 5,
     "warn": 1,
     "fail": 1,
-    "skip": 1,
+    "skip": 2,
     "blocked": 9
   },
   "exit_code": 1
@@ -438,7 +499,7 @@ $ reachdoc --json ... | jq '{tool, version, schema_version, target, summary, exi
 ```
 
 ```console
-$ reachdoc --json ... | jq '.results[7].facts'
+$ reachdoc --json ... | jq '.results[8].facts'
 {
   "ipv4": {
     "egress": "192.168.1.25",

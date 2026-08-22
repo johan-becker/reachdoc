@@ -128,10 +128,30 @@ func verdictFor(results []checks.Result) Verdict {
 			Fix:    []string{"Run reachdoc again and let it finish for a complete answer."},
 		}
 	}
-	return Verdict{
+	verdict := Verdict{
 		Status: checks.StatusPass,
 		Cause:  "Everything reachdoc can check from here is working. If the service is still unreachable, the problem is beyond this host's view: an ISP filtering the port, or something at the client's end.",
 	}
+	if advice := presetAdvice(results); len(advice) > 0 {
+		// Every packet arrives and the service still refuses the request. That
+		// is where a preset earns its place, and it is the only point in the
+		// report where the service's own configuration is the last suspect
+		// standing.
+		verdict.Cause += " The next suspect is the service's own configuration, and these are the settings that produce exactly this symptom."
+		verdict.Fix = advice
+	}
+	return verdict
+}
+
+// presetAdvice returns the service preset's remediation, which a passing
+// preset check carries precisely so that the verdict can pick it up here.
+func presetAdvice(results []checks.Result) []string {
+	for _, r := range results {
+		if r.ID == "service" && r.Status == checks.StatusPass {
+			return r.Fix
+		}
+	}
+	return nil
 }
 
 // ExitCodeFor maps a run onto a process exit status.
