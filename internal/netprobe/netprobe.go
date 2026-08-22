@@ -66,7 +66,10 @@ type Interface struct {
 	Loopback     bool
 	PointToPoint bool
 	HardwareAddr string
-	Addrs        []netip.Prefix
+	// MTU is the largest packet the link carries, or 0 when the platform did
+	// not report one.
+	MTU   int
+	Addrs []netip.Prefix
 }
 
 // InterfaceLister enumerates the host's network interfaces.

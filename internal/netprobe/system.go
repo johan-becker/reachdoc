@@ -44,6 +44,7 @@ func (SystemInterfaces) Interfaces() ([]Interface, error) {
 			Loopback:     ifc.Flags&net.FlagLoopback != 0,
 			PointToPoint: ifc.Flags&net.FlagPointToPoint != 0,
 			HardwareAddr: ifc.HardwareAddr.String(),
+			MTU:          ifc.MTU,
 		}
 		addrs, err := ifc.Addrs()
 		if err != nil {
