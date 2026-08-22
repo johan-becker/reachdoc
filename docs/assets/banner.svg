@@ -55,6 +55,6 @@
     <line x1="1202.0" y1="230.0" x2="1202.0" y2="242.0" stroke="#4a5b78" stroke-width="2" stroke-linecap="round" opacity="0.16"/>
   </g>
   <text x="640" y="92" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="54" font-weight="700" fill="#e6edf7" letter-spacing="1">reach<tspan fill="url(#accent)">doc</tspan></text>
-  <text x="640" y="128" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="17" fill="#8b98ad" letter-spacing="2">SELF-HOSTED REACHABILITY · TWELVE ORDERED CHECKS · ONE VERDICT</text>
-  <text x="640" y="290" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#5b6b82">loopback bind · ufw / nftables / pf · RFC 6598 CGNAT · DNS wire client · TLS chain · dual stack</text>
+  <text x="640" y="128" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="17" fill="#8b98ad" letter-spacing="2">SELF-HOSTED REACHABILITY · EIGHTEEN ORDERED CHECKS · ONE VERDICT</text>
+  <text x="640" y="290" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#5b6b82">loopback bind · v4 + v6 firewall · RFC 6598 CGNAT · port mapping · path MTU · proxied DNS · hairpin NAT</text>
 </svg>
