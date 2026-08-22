@@ -1,5 +1,9 @@
 # reachdoc
 
+[![CI](https://github.com/johan-becker/reachdoc/actions/workflows/ci.yml/badge.svg)](https://github.com/johan-becker/reachdoc/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/johan-becker/reachdoc.svg)](https://pkg.go.dev/github.com/johan-becker/reachdoc)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 **"Why can't anyone reach my self-hosted service?"**
 
 reachdoc walks the entire path from your process to the public internet, in order,
@@ -274,6 +278,12 @@ internal/report   the human report, the verdict and the JSON document
 ```sh
 gofmt -l . && go vet ./... && go build ./... && go test -race ./...
 ```
+
+CI runs exactly that on Linux, macOS and Windows, against both the declared minimum Go
+and the current stable release. Two further jobs keep this README honest: one fails if
+`go.mod` ever grows a requirement or a non-standard-library package appears anywhere in
+the import graph, and one runs the whole suite inside an empty network namespace with
+`GOPROXY=off`, which is the only real proof that no test touches the network.
 
 ## License
 

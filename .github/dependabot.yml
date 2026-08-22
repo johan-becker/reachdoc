@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # reachdoc has no Go dependencies on purpose, so there is no gomod entry
+  # here: the only third-party things in this repository are the actions the
+  # CI workflow uses, and those are worth keeping current.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "ci"
