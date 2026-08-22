@@ -1242,8 +1242,11 @@ There is no organisation-size threshold, no separate commercial licence to buy
 and no future change of terms to wait for: the grant is irrevocable and it
 applies to everyone, now.
 
-Contributions are taken under the [Developer Certificate of Origin](DCO) —
-see [CONTRIBUTING.md](CONTRIBUTING.md#contributor-terms).
+Contributions are taken under the [Developer Certificate of Origin](DCO), with a
+`Signed-off-by` line on every commit. There is no CLA: under section 5, a
+contribution is licensed under Apache-2.0 on the same terms as the rest of the
+project by default, and contributors keep their copyright — see
+[CONTRIBUTING.md](CONTRIBUTING.md#contributor-terms).
 
 Copyright © 2026 Johan Becker. "reachdoc" and its logo are trade marks of Johan
 Becker; the code licence grants no rights in them — see
