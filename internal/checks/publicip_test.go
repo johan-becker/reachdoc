@@ -169,3 +169,63 @@ func TestExternalProbeUsesTheTargetNameForRemoteHosts(t *testing.T) {
 		t.Errorf("host fact = %v, want the target rather than this machine", got.Facts["host"])
 	}
 }
+
+// Tailscale is near-universal among self-hosters, and interfaces.go keeps the
+// tailnet address in LANAddrs alongside the RFC 1918 one, sorted numerically:
+// 100.84.4.105 sorts before 192.168.1.25 and used to be the address every fix
+// line offered as the port-forward target. No router can deliver to it.
+func TestInternalTargetNeverOffersATailnetAddress(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.State.LANAddrs = []netip.Addr{
+		netip.MustParseAddr("100.84.4.105"),
+		netip.MustParseAddr("192.168.1.25"),
+		netip.MustParseAddr("fd00::5"),
+	}
+
+	if got := internalTarget(env); got != "192.168.1.25" {
+		t.Errorf("internalTarget = %q, want the RFC 1918 address rather than the tailnet one", got)
+	}
+}
+
+// A unique-local IPv6 address is a LAN address too, and is a better answer
+// than carrier-grade space when there is no IPv4 private address at all.
+func TestInternalTargetFallsBackToAUniqueLocalAddress(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.State.LANAddrs = []netip.Addr{
+		netip.MustParseAddr("100.84.4.105"),
+		netip.MustParseAddr("fd00::5"),
+	}
+
+	if got := internalTarget(env); got != "fd00::5" {
+		t.Errorf("internalTarget = %q, want the unique-local address", got)
+	}
+}
+
+// A host holding a public address directly is behind no NAT, and its own
+// address is the one to name.
+func TestInternalTargetNamesAPublicAddressOverCarrierSpace(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.State.LANAddrs = []netip.Addr{
+		netip.MustParseAddr("100.84.4.105"),
+		netip.MustParseAddr("203.0.113.10"),
+	}
+
+	if got := internalTarget(env); got != "203.0.113.10" {
+		t.Errorf("internalTarget = %q, want the public address", got)
+	}
+}
+
+// With nothing but carrier-grade space there is no better answer, and saying
+// nothing at all would be worse than saying the only address there is.
+func TestInternalTargetStillNamesSomething(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("100.84.4.105")}
+	if got := internalTarget(env); got != "100.84.4.105" {
+		t.Errorf("internalTarget = %q", got)
+	}
+
+	env.State.LANAddrs = nil
+	if got := internalTarget(env); got != "this host's LAN address" {
+		t.Errorf("internalTarget with no addresses = %q", got)
+	}
+}
