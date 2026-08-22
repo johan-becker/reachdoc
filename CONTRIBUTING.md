@@ -130,19 +130,33 @@ right to submit it, and you understand it will be public for ever. The full text
 is in [DCO](DCO); read it before you sign off. Commits without a sign-off cannot
 be merged.
 
-**The licensing part.** By submitting a contribution, you also agree that:
+**The licensing part is settled by the licence itself.** There is no contributor
+licence agreement to sign, and none is wanted. Section 5 of the Apache License,
+Version 2.0 already says it:
 
-- you license your contribution under the Apache License, Version 2.0, on the
-  same terms as the rest of the project; **and**
+> Unless You explicitly state otherwise, any Contribution intentionally
+> submitted for inclusion in the Work by You to the Licensor shall be under the
+> terms and conditions of this License, without any additional terms or
+> conditions.
+
+So, plainly: **your contribution is licensed under Apache-2.0, on the same terms
+as the rest of the project, by default.** That is the licence operating as
+written, not an extra term added on top of it. Two consequences worth spelling
+out:
+
+- everyone who receives reachdoc receives your contribution under Apache-2.0 —
+  there is no separate commercial grant, no relicensing clause, and no future
+  change of terms waiting to be triggered; and
 - you grant, as section 3 of that licence provides, a perpetual, worldwide,
   non-exclusive, irrevocable, royalty-free patent licence over your
   contribution to everyone who receives the software.
 
 **You keep your copyright.** This is a licence, not an assignment. Nothing here
 takes your work away from you: you may keep using, relicensing and republishing
-your own contribution anywhere else, under any terms you like. It grants
-everyone who receives reachdoc the right to use your contribution on the same
-Apache-2.0 terms as the rest of the project.
+your own contribution anywhere else, under any terms you like.
+
+The reachdoc name and logo are a separate matter from the code, and the code
+licence grants no rights in them — see [TRADEMARKS.md](TRADEMARKS.md).
 
 If that is not something you want to agree to — a completely reasonable
 position — please open an issue describing the change instead of a pull request,
