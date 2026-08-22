@@ -180,6 +180,10 @@ Learning and remediation:
   reachdoc --fix-script TARGET    the remediation as a script, printed and never run
   reachdoc --watch 30s TARGET     only the changes, for a problem that comes and goes
 
+Two of the tables reachdoc ships can be extended without waiting for a release:
+--preset-file adds your own services, and --proxy-ranges your own reverse-proxy
+or CDN address ranges. Both take a JSON file and win over the built-in entry.
+
 Flags:
 `
 
@@ -217,6 +221,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	fs.Usage = func() {
 		fmt.Fprint(stderr, usage)
 		fs.PrintDefaults()
+		writeChain(stderr)
 		fmt.Fprint(stderr, epilogue)
 	}
 
@@ -240,7 +245,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&opts.preset, "preset", "", "the `service` being diagnosed: its default port, and the failures peculiar to it")
 	fs.StringVar(&opts.presetFile, "preset-file", "", "JSON `file` of your own service presets, which override the built-in ones by name")
 	fs.BoolVar(&opts.listPresets, "list-presets", false, "print the known service presets and exit")
-	fs.StringVar(&opts.explain, "explain", "", "explain what one `check` means and why it matters, then exit (e.g. --explain path_mtu)")
+	fs.StringVar(&opts.explain, "explain", "", "explain what one `check` means and why it matters, then exit; the ids are listed below (e.g. --explain path_mtu)")
 	fs.BoolVar(&opts.showVersion, "version", false, "print the version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -586,6 +591,22 @@ func withDefaultPort(server, port string) (string, error) {
 		return net.JoinHostPort(strings.Trim(server, "[]"), port), nil
 	}
 	return "", err
+}
+
+// writeChain prints the diagnostic chain as part of the help, so that every
+// step in it is discoverable from the command line and every argument
+// --explain accepts is spelled out next to the title the report prints for it.
+//
+// It is generated from the chain rather than written down, because a list of
+// checks maintained by hand is a list that quietly stops matching the program.
+func writeChain(w io.Writer) {
+	fmt.Fprint(w, `
+What it checks, in the order a packet travels. Each id is what --json calls
+that step, and what --explain takes as its argument:
+`)
+	for _, c := range checks.Chain() {
+		fmt.Fprintf(w, "  %-18s %s\n", c.ID(), c.Title())
+	}
 }
 
 // writePresets prints the preset table for --list-presets.
