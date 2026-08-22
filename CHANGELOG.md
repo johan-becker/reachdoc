@@ -20,6 +20,21 @@ the release: fields are added, never removed or repurposed, without incrementing
   external-address request and PCP's `ANNOUNCE` with a zero lifetime. A test inspects
   every datagram and every SOAPAction that leaves the process, because a mapping request
   differs from an address request by two bytes.
+- **`--fix-script`.** Prints the remediation for the run as a commented script for the
+  detected OS — POSIX `sh`, or PowerShell on Windows — with the real `ufw`,
+  `firewall-cmd`, `nft`, `pfctl` and `netsh` invocations for the firewall this host
+  actually runs. reachdoc never executes any of it: printing instead of applying is the
+  whole safety model, and the header says so before anything else. Advice that is prose
+  rather than a command is emitted as a comment, decided by a whitelist of first words
+  so that the mistake can only ever point the safe way.
+- **`--watch INTERVAL`.** Re-runs the chain on an interval and prints only transitions,
+  one line per check whose status moved, for the problems a single run cannot diagnose:
+  a flapping link, a DHCP lease that moves overnight, a nightly session drop. A check
+  that becomes blocked is not a transition, so one failure produces one line rather than
+  seventeen. Minimum interval 5 seconds.
+- **`--explain CHECK`.** The long form of any check: what it establishes, why its failure
+  is hard to see from the inside, and what a pass does not prove. A test fails the build
+  if a check is added without one.
 - **Service presets.** `--preset nextcloud|jellyfin|immich|home-assistant|plex|
   vaultwarden|gitea|minecraft` supplies the service's default port and scheme and adds a
   first step carrying the failures peculiar to that service — the ones that answer the
