@@ -1,0 +1,180 @@
+package report
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/johan-becker/reachdoc/internal/checks"
+)
+
+var runStart = time.Date(2026, 3, 14, 12, 0, 0, 0, time.UTC)
+
+func target(t *testing.T, raw string) checks.Target {
+	t.Helper()
+	tgt, err := checks.ParseTarget(raw, 0)
+	if err != nil {
+		t.Fatalf("ParseTarget(%q): %v", raw, err)
+	}
+	return tgt
+}
+
+// sampleResults is a run where the listener is fine, the firewall could not be
+// read, the NAT step failed, and everything after it was blocked.
+func sampleResults() []checks.Result {
+	return []checks.Result{
+		{ID: "local_listener", Title: "Local listener", Status: checks.StatusPass, Summary: "Port 8096 is listening on all interfaces."},
+		{ID: "local_firewall", Title: "Local firewall", Status: checks.StatusWarn, Summary: "The local firewall state could not be established.",
+			Detail: []string{"nftables: the ruleset could not be read"},
+			Fix:    []string{"Re-run with sudo for a definite answer."}},
+		{ID: "nat", Title: "NAT and CGNAT", Status: checks.StatusFail, Summary: "This line is behind carrier-grade NAT, so no port forward can ever make it reachable over IPv4.",
+			Detail: []string{"The router's WAN address 100.72.4.9 is inside 100.64.0.0/10."},
+			Fix:    []string{"Ask the ISP for a public IPv4 address.", "Or reach the service over IPv6."}},
+		{ID: "dns", Title: "DNS", Status: checks.StatusBlocked, Summary: "Not run: an earlier step already failed (NAT and CGNAT).", BlockedBy: "nat"},
+		{ID: "tls", Title: "TLS certificate", Status: checks.StatusSkip, Summary: "The target is tcp, so there is no TLS to check."},
+	}
+}
+
+func TestBuildCountsAndVerdict(t *testing.T) {
+	doc := Build(target(t, "http://media.example.com:8096"), sampleResults(), runStart, 1234*time.Millisecond)
+
+	if doc.Summary != (Summary{Total: 5, Pass: 1, Warn: 1, Fail: 1, Skip: 1, Blocked: 1}) {
+		t.Errorf("summary = %+v", doc.Summary)
+	}
+	if doc.Summary.NotRun() != 2 {
+		t.Errorf("NotRun() = %d", doc.Summary.NotRun())
+	}
+	// The first failure is the cause; the warning before it is not.
+	if doc.Verdict.CheckID != "nat" || doc.Verdict.Status != checks.StatusFail {
+		t.Errorf("verdict = %+v", doc.Verdict)
+	}
+	if len(doc.Verdict.Fix) != 2 {
+		t.Errorf("the verdict must carry the failing check's fix: %+v", doc.Verdict)
+	}
+	if doc.ExitCode != ExitFail {
+		t.Errorf("exit code = %d", doc.ExitCode)
+	}
+	if doc.DurationMS != 1234 || doc.StartedAt != "2026-03-14T12:00:00Z" {
+		t.Errorf("timing = %d %q", doc.DurationMS, doc.StartedAt)
+	}
+}
+
+func TestVerdictFallsBackToTheFirstWarning(t *testing.T) {
+	results := []checks.Result{
+		{ID: "a", Title: "A", Status: checks.StatusPass, Summary: "fine"},
+		{ID: "b", Title: "B", Status: checks.StatusWarn, Summary: "odd", Fix: []string{"look at it"}},
+		{ID: "c", Title: "C", Status: checks.StatusWarn, Summary: "also odd"},
+	}
+	doc := Build(target(t, "media.example.com:8096"), results, runStart, time.Second)
+
+	if doc.Verdict.CheckID != "b" || doc.Verdict.Status != checks.StatusWarn {
+		t.Errorf("verdict = %+v", doc.Verdict)
+	}
+	if doc.ExitCode != ExitWarn {
+		t.Errorf("exit code = %d, want %d", doc.ExitCode, ExitWarn)
+	}
+}
+
+func TestVerdictWhenEverythingPasses(t *testing.T) {
+	results := []checks.Result{
+		{ID: "a", Title: "A", Status: checks.StatusPass, Summary: "fine"},
+		{ID: "b", Title: "B", Status: checks.StatusSkip, Summary: "not applicable"},
+	}
+	doc := Build(target(t, "media.example.com:8096"), results, runStart, time.Second)
+
+	if doc.Verdict.Status != checks.StatusPass {
+		t.Fatalf("verdict = %+v", doc.Verdict)
+	}
+	if !strings.Contains(doc.Verdict.Cause, "beyond this host's view") {
+		t.Errorf("cause = %q", doc.Verdict.Cause)
+	}
+	if doc.ExitCode != ExitOK {
+		t.Errorf("exit code = %d", doc.ExitCode)
+	}
+}
+
+func TestVerdictWithNoResults(t *testing.T) {
+	doc := Build(target(t, "media.example.com:8096"), nil, runStart, 0)
+	if doc.Verdict.Status != checks.StatusWarn || doc.Verdict.Cause != "Nothing was checked." {
+		t.Errorf("verdict = %+v", doc.Verdict)
+	}
+	if doc.Results == nil {
+		t.Error("results must serialise as an empty array, not null")
+	}
+}
+
+func TestWriteJSONSchema(t *testing.T) {
+	doc := Build(target(t, "http://media.example.com:8096"), sampleResults(), runStart, time.Second)
+
+	var out strings.Builder
+	if err := WriteJSON(&out, doc); err != nil {
+		t.Fatalf("WriteJSON: %v", err)
+	}
+	if !strings.HasSuffix(out.String(), "\n") {
+		t.Error("the JSON document must end with a newline")
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &parsed); err != nil {
+		t.Fatalf("the output is not valid JSON: %v", err)
+	}
+	for _, key := range []string{"tool", "version", "schema_version", "started_at", "duration_ms", "target", "results", "verdict", "summary", "exit_code"} {
+		if _, ok := parsed[key]; !ok {
+			t.Errorf("the document has no %q field", key)
+		}
+	}
+	if parsed["schema_version"].(float64) != SchemaVersion {
+		t.Errorf("schema_version = %v", parsed["schema_version"])
+	}
+	if parsed["tool"] != "reachdoc" {
+		t.Errorf("tool = %v", parsed["tool"])
+	}
+
+	results := parsed["results"].([]any)
+	if len(results) != 5 {
+		t.Fatalf("results = %d", len(results))
+	}
+	first := results[0].(map[string]any)
+	for _, key := range []string{"id", "title", "status", "summary", "duration_ms"} {
+		if _, ok := first[key]; !ok {
+			t.Errorf("a result has no %q field: %v", key, first)
+		}
+	}
+	// Optional fields must be omitted rather than emitted as null.
+	if _, ok := first["fix"]; ok {
+		t.Errorf("an empty fix must be omitted: %v", first)
+	}
+
+	blocked := results[3].(map[string]any)
+	if blocked["blocked_by"] != "nat" {
+		t.Errorf("blocked_by = %v", blocked["blocked_by"])
+	}
+
+	tgt := parsed["target"].(map[string]any)
+	if tgt["host"] != "media.example.com" || tgt["port"].(float64) != 8096 || tgt["scheme"] != "http" {
+		t.Errorf("target = %v", tgt)
+	}
+}
+
+func TestExitCodeFor(t *testing.T) {
+	tests := []struct {
+		name    string
+		results []checks.Result
+		want    int
+	}{
+		{"empty", nil, ExitOK},
+		{"all pass", []checks.Result{{Status: checks.StatusPass}}, ExitOK},
+		{"skips only", []checks.Result{{Status: checks.StatusSkip}}, ExitOK},
+		{"a warning", []checks.Result{{Status: checks.StatusPass}, {Status: checks.StatusWarn}}, ExitWarn},
+		{"a failure outranks a warning", []checks.Result{{Status: checks.StatusWarn}, {Status: checks.StatusFail}}, ExitFail},
+		{"blocked after a failure", []checks.Result{{Status: checks.StatusFail}, {Status: checks.StatusBlocked}}, ExitFail},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ExitCodeFor(tc.results); got != tc.want {
+				t.Errorf("ExitCodeFor = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

@@ -1,0 +1,447 @@
+package main
+
+import (
+	"crypto/x509"
+	"encoding/json"
+	"net/http"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/johan-becker/reachdoc/internal/checks"
+	"github.com/johan-becker/reachdoc/internal/netprobe"
+	"github.com/johan-becker/reachdoc/internal/netprobe/fake"
+	"github.com/johan-becker/reachdoc/internal/report"
+)
+
+var fixedNow = time.Date(2026, 3, 14, 12, 0, 0, 0, time.UTC)
+
+// fakeEnv builds an environment entirely out of in-memory fakes, so the whole
+// command -- parsing, the chain, the report, the exit code -- runs with no
+// network at all. mutate adjusts the host being simulated.
+func fakeEnv(mutate func(*checks.Env)) envFactory {
+	return func(opts *options) (*checks.Env, error) {
+		env := &checks.Env{
+			Target:         opts.parsedTarget,
+			Timeout:        opts.timeout,
+			ContinueOnFail: opts.continueOnFail,
+			External:       opts.external,
+			WANHint:        opts.wanIP,
+			GOOS:           "linux",
+			Now:            func() time.Time { return fixedNow },
+			TLSRoots:       x509.NewCertPool(),
+			State:          checks.NewState(),
+
+			Listeners: &fake.Listeners{Src: "/proc/net/tcp", List: []netprobe.Listener{
+				fake.Listening("0.0.0.0:8096", 4242, "jellyfin"),
+			}},
+			Firewall: &fake.Firewall{List: []netprobe.FirewallStatus{{
+				Tool: "ufw", Present: true, Active: netprobe.Yes, PortAllowed: netprobe.Yes,
+				Summary: "ufw is active and allows 8096/tcp from anywhere.",
+			}}},
+			Interfaces: &fake.Interfaces{List: []netprobe.Interface{
+				fake.Iface("lo", true, true, "127.0.0.1/8"),
+				fake.Iface("enp3s0", true, false, "192.168.1.50/24"),
+			}},
+			Dialer: &fake.Dialer{Outcomes: map[string]netprobe.DialOutcome{
+				"192.168.1.50:8096": netprobe.OutcomeConnected,
+				"192.168.1.1:80":    netprobe.OutcomeRefused,
+			}},
+			Gateways: &fake.Gateways{List: []netprobe.Gateway{fake.Gateway("192.168.1.1", "enp3s0")}},
+			Egress:   &fake.Egress{V4: netip.MustParseAddr("192.168.1.50")},
+			PublicIP: &fake.PublicIP{
+				V4:   fake.Public("45.83.12.9", "https://api.ipify.org"),
+				Err6: errNoIPv6,
+			},
+			Resolver: &fake.Resolver{
+				Label: "system",
+				A:     map[string][]netprobe.IPRecord{"media.example.com": fake.Records(300, "45.83.12.9")},
+			},
+			HTTP: &fake.HTTPDoer{Responses: map[string]*http.Response{
+				"http://media.example.com:8096/": fake.Response(200, "ok", nil),
+			}},
+		}
+		if mutate != nil {
+			mutate(env)
+		}
+		return env, nil
+	}
+}
+
+type staticError string
+
+func (e staticError) Error() string { return string(e) }
+
+const errNoIPv6 = staticError("no endpoint reported an IPv6 address")
+
+func TestRunReportsAHealthyHost(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--color=never", "http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil))
+
+	if code != report.ExitOK {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitOK, out.String())
+	}
+	for _, want := range []string{"Local listener", "NOTHING BROKEN HERE", "(exit 0)"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the report does not contain %q\n---\n%s", want, out.String())
+		}
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+func TestRunFindsALoopbackBindAndStopsThere(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--color=never", "http://media.example.com:8096"}, &out, &errOut,
+		fakeEnv(func(env *checks.Env) {
+			env.Listeners = &fake.Listeners{List: []netprobe.Listener{
+				fake.Listening("127.0.0.1:8096", 4242, "jellyfin"),
+			}}
+		}))
+
+	if code != report.ExitFail {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitFail, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{
+		"MOST LIKELY CAUSE",
+		"Local listener",
+		"loopback",
+		"0.0.0.0",
+		"Not run: an earlier step already failed",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report does not contain %q\n---\n%s", want, text)
+		}
+	}
+}
+
+func TestRunContinuesPastFailuresWhenAsked(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--color=never", "--continue", "http://media.example.com:8096"}, &out, &errOut,
+		fakeEnv(func(env *checks.Env) {
+			env.Listeners = &fake.Listeners{List: []netprobe.Listener{fake.Listening("127.0.0.1:8096", 1, "x")}}
+		}))
+
+	if code != report.ExitFail {
+		t.Fatalf("exit = %d", code)
+	}
+	if strings.Contains(out.String(), "Not run: an earlier step already failed") {
+		t.Errorf("--continue must run the whole chain\n%s", out.String())
+	}
+}
+
+func TestRunCarrierGradeNATVerdict(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--color=never", "--wan-ip=100.72.4.9", "http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil))
+
+	if code != report.ExitFail {
+		t.Fatalf("exit = %d\n%s", code, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{"carrier-grade NAT", "100.64.0.0/10", "What to do"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report does not contain %q\n---\n%s", want, text)
+		}
+	}
+}
+
+func TestRunJSONOutput(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--json", "http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil))
+
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &doc); err != nil {
+		t.Fatalf("output is not JSON: %v\n%s", err, out.String())
+	}
+	if int(doc["exit_code"].(float64)) != code {
+		t.Errorf("exit_code %v does not match the process exit %d", doc["exit_code"], code)
+	}
+	if doc["tool"] != "reachdoc" || doc["version"] != netprobe.Version {
+		t.Errorf("document = %v %v", doc["tool"], doc["version"])
+	}
+	results := doc["results"].([]any)
+	if len(results) != len(checks.Chain()) {
+		t.Errorf("results = %d, want one per check (%d)", len(results), len(checks.Chain()))
+	}
+	// The human report must not leak into the JSON stream.
+	if strings.Contains(out.String(), "MOST LIKELY CAUSE") {
+		t.Error("--json emitted the text report as well")
+	}
+}
+
+func TestRunWarnOnlyExitsTwo(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--color=never", "http://media.example.com:8096"}, &out, &errOut,
+		fakeEnv(func(env *checks.Env) {
+			env.Firewall = &fake.Firewall{List: []netprobe.FirewallStatus{{
+				Tool: "nftables", Present: true, PortAllowed: netprobe.Unknown,
+				Summary: "The nftables ruleset could not be read.",
+			}}}
+		}))
+
+	if code != report.ExitWarn {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitWarn, out.String())
+	}
+}
+
+func TestRunVersion(t *testing.T) {
+	var out, errOut strings.Builder
+	if code := run([]string{"--version"}, &out, &errOut, fakeEnv(nil)); code != report.ExitOK {
+		t.Fatalf("exit = %d", code)
+	}
+	if got := strings.TrimSpace(out.String()); got != "reachdoc "+netprobe.Version {
+		t.Errorf("output = %q", got)
+	}
+}
+
+func TestRunHelpExitsZero(t *testing.T) {
+	var out, errOut strings.Builder
+	if code := run([]string{"--help"}, &out, &errOut, fakeEnv(nil)); code != report.ExitOK {
+		t.Fatalf("exit = %d, want %d", code, report.ExitOK)
+	}
+	if !strings.Contains(errOut.String(), "Usage:") {
+		t.Errorf("usage was not printed:\n%s", errOut.String())
+	}
+}
+
+func TestRunUsageErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no target", nil, "no target given"},
+		{"two targets", []string{"a.example.com", "b.example.com"}, "one target at a time"},
+		{"unknown flag", []string{"--nope", "a.example.com"}, "flag provided but not defined"},
+		{"bad port", []string{"--port=70000", "a.example.com"}, "out of range"},
+		{"bad timeout", []string{"--timeout=0", "a.example.com"}, "must be positive"},
+		{"bad colour mode", []string{"--color=maybe", "a.example.com"}, "must be auto, always or never"},
+		{"external without a prober", []string{"--external", "a.example.com"}, "--external needs --external-prober"},
+		{"bad wan address", []string{"--wan-ip=not-an-address", "a.example.com"}, "--wan-ip"},
+		{"bad public address", []string{"--public-ip=nonsense", "a.example.com"}, "--public-ip"},
+		{"unparseable target", []string{"http://"}, "no host"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut strings.Builder
+			code := run(tc.args, &out, &errOut, fakeEnv(nil))
+			if code != report.ExitUsage {
+				t.Fatalf("exit = %d, want %d (stderr: %s)", code, report.ExitUsage, errOut.String())
+			}
+			if !strings.Contains(errOut.String(), tc.want) {
+				t.Errorf("stderr does not mention %q:\n%s", tc.want, errOut.String())
+			}
+			if out.Len() != 0 {
+				t.Errorf("a usage error must write nothing to stdout, got %q", out.String())
+			}
+		})
+	}
+}
+
+func TestParseArgsDefaults(t *testing.T) {
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"media.example.com:8096"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if opts.timeout != 5*time.Second {
+		t.Errorf("timeout = %s", opts.timeout)
+	}
+	if opts.compareResolver != "1.1.1.1:53" {
+		t.Errorf("compare-resolver = %q", opts.compareResolver)
+	}
+	if opts.external || opts.asJSON || opts.verbose || opts.continueOnFail {
+		t.Errorf("a flag defaults to on: %+v", opts)
+	}
+	if opts.parsedTarget.Host != "media.example.com" || opts.parsedTarget.Port != 8096 {
+		t.Errorf("target = %+v", opts.parsedTarget)
+	}
+}
+
+func TestParseArgsPortOverridesTheTarget(t *testing.T) {
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"--port=9000", "media.example.com:8096"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if opts.parsedTarget.Port != 9000 {
+		t.Errorf("port = %d", opts.parsedTarget.Port)
+	}
+}
+
+func TestParsePublicIPs(t *testing.T) {
+	tests := []struct {
+		name   string
+		in     string
+		wantV4 string
+		wantV6 string
+		bad    bool
+	}{
+		{name: "ipv4", in: "45.83.12.9", wantV4: "45.83.12.9"},
+		{name: "ipv6", in: "2a02:8071:3d1:1a00::50", wantV6: "2a02:8071:3d1:1a00::50"},
+		{name: "both", in: "45.83.12.9, 2a02:8071:3d1:1a00::50", wantV4: "45.83.12.9", wantV6: "2a02:8071:3d1:1a00::50"},
+		{name: "ipv4 in ipv6 form is still ipv4", in: "::ffff:45.83.12.9", wantV4: "45.83.12.9"},
+		{name: "nonsense", in: "hello", bad: true},
+		{name: "empty", in: " , ", bad: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v4, v6, err := parsePublicIPs(tc.in)
+			if tc.bad {
+				if err == nil {
+					t.Fatalf("parsePublicIPs(%q) accepted nonsense", tc.in)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parsePublicIPs(%q): %v", tc.in, err)
+			}
+			if got := addrOrEmpty(v4); got != tc.wantV4 {
+				t.Errorf("v4 = %q, want %q", got, tc.wantV4)
+			}
+			if got := addrOrEmpty(v6); got != tc.wantV6 {
+				t.Errorf("v6 = %q, want %q", got, tc.wantV6)
+			}
+		})
+	}
+}
+
+func addrOrEmpty(a netip.Addr) string {
+	if !a.IsValid() {
+		return ""
+	}
+	return a.String()
+}
+
+func TestWithDefaultPort(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{in: "1.1.1.1", want: "1.1.1.1:53"},
+		{in: "1.1.1.1:5353", want: "1.1.1.1:5353"},
+		{in: "2606:4700:4700::1111", want: "[2606:4700:4700::1111]:53"},
+		{in: "[2606:4700:4700::1111]:53", want: "[2606:4700:4700::1111]:53"},
+		{in: "dns.example.com", want: "dns.example.com:53"},
+		{in: "dns.example.com:domain", wantErr: true},
+		{in: "", wantErr: true},
+	}
+	for _, tc := range tests {
+		got, err := withDefaultPort(tc.in, "53")
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("withDefaultPort(%q) = %q, want an error", tc.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("withDefaultPort(%q): %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("withDefaultPort(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestNewSystemEnvWiresEveryInterface(t *testing.T) {
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{
+		"--resolver=9.9.9.9",
+		"--public-ip=45.83.12.9",
+		"--external", "--external-prober=https://probe.example/",
+		"https://media.example.com",
+	}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+
+	env, err := newSystemEnv(opts)
+	if err != nil {
+		t.Fatalf("newSystemEnv: %v", err)
+	}
+	for name, wired := range map[string]any{
+		"Resolver":        env.Resolver,
+		"CompareResolver": env.CompareResolver,
+		"Dialer":          env.Dialer,
+		"HTTP":            env.HTTP,
+		"Interfaces":      env.Interfaces,
+		"Listeners":       env.Listeners,
+		"Firewall":        env.Firewall,
+		"Gateways":        env.Gateways,
+		"Egress":          env.Egress,
+		"PublicIP":        env.PublicIP,
+		"TLS":             env.TLS,
+		"ExternalProber":  env.ExternalProber,
+		"State":           env.State,
+	} {
+		if wired == nil {
+			t.Errorf("%s was not wired", name)
+		}
+	}
+	if env.Resolver.Name() != "9.9.9.9:53" {
+		t.Errorf("resolver = %q", env.Resolver.Name())
+	}
+}
+
+func TestNewSystemEnvLeavesTheProberOutUnlessExternalIsGiven(t *testing.T) {
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"--external-prober=https://probe.example/", "https://media.example.com"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	env, err := newSystemEnv(opts)
+	if err != nil {
+		t.Fatalf("newSystemEnv: %v", err)
+	}
+	if env.ExternalProber != nil {
+		t.Error("naming a prober must not be enough to enable the probe")
+	}
+}
+
+func TestCompareResolverIsDroppedWhenItWouldRepeatThePrimary(t *testing.T) {
+	primary := netprobe.NewWireResolver("1.1.1.1:53", time.Second)
+
+	got, err := compareResolverFor("1.1.1.1", primary, time.Second)
+	if err != nil {
+		t.Fatalf("compareResolverFor: %v", err)
+	}
+	if got != nil {
+		t.Error("asking the same server twice cannot reveal a split view")
+	}
+
+	for _, off := range []string{"off", "OFF", "none", ""} {
+		got, err := compareResolverFor(off, netprobe.SystemResolver{}, time.Second)
+		if err != nil || got != nil {
+			t.Errorf("compareResolverFor(%q) = %v, %v", off, got, err)
+		}
+	}
+
+	got, err = compareResolverFor("9.9.9.9", netprobe.SystemResolver{}, time.Second)
+	if err != nil || got == nil || got.Name() != "9.9.9.9:53" {
+		t.Errorf("compareResolverFor(9.9.9.9) = %v, %v", got, err)
+	}
+}
+
+func TestUseColor(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	var buf strings.Builder
+	if useColor("always", &buf) != true {
+		t.Error("--color=always must colourise even a non-terminal")
+	}
+	if useColor("never", &buf) != false {
+		t.Error("--color=never must not colourise")
+	}
+	if useColor("auto", &buf) != false {
+		t.Error("--color=auto must not colourise a non-terminal")
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	if useColor("always", &buf) != false {
+		t.Error("NO_COLOR must win over --color=always")
+	}
+}

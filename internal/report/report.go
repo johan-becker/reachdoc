@@ -1,0 +1,147 @@
+// Package report turns a finished diagnostic run into something a person or a
+// program can read: an ordered human report ending in a single verdict, or a
+// JSON document with a stable schema.
+package report
+
+import (
+	"encoding/json"
+	"io"
+	"time"
+
+	"github.com/johan-becker/reachdoc/internal/checks"
+	"github.com/johan-becker/reachdoc/internal/netprobe"
+)
+
+// SchemaVersion identifies the shape of the JSON document. It is incremented
+// only when a field is removed or changes meaning; adding a field does not
+// change it, so consumers can rely on what they already read.
+const SchemaVersion = 1
+
+// Exit codes. They are part of the interface: scripts depend on them.
+const (
+	// ExitOK means nothing is wrong.
+	ExitOK = 0
+	// ExitFail means at least one check failed.
+	ExitFail = 1
+	// ExitWarn means nothing failed but something needs attention.
+	ExitWarn = 2
+	// ExitUsage means reachdoc was invoked wrongly and nothing ran.
+	ExitUsage = 3
+)
+
+// Document is the --json output.
+type Document struct {
+	Tool          string          `json:"tool"`
+	Version       string          `json:"version"`
+	SchemaVersion int             `json:"schema_version"`
+	StartedAt     string          `json:"started_at"`
+	DurationMS    int64           `json:"duration_ms"`
+	Target        checks.Target   `json:"target"`
+	Results       []checks.Result `json:"results"`
+	Verdict       Verdict         `json:"verdict"`
+	Summary       Summary         `json:"summary"`
+	ExitCode      int             `json:"exit_code"`
+}
+
+// Verdict is the single answer: what is most likely broken, and what to do.
+type Verdict struct {
+	Status  checks.Status `json:"status"`
+	CheckID string        `json:"check_id,omitempty"`
+	Title   string        `json:"title,omitempty"`
+	Cause   string        `json:"cause"`
+	Fix     []string      `json:"fix,omitempty"`
+}
+
+// Summary counts the outcomes.
+type Summary struct {
+	Total   int `json:"total"`
+	Pass    int `json:"pass"`
+	Warn    int `json:"warn"`
+	Fail    int `json:"fail"`
+	Skip    int `json:"skip"`
+	Blocked int `json:"blocked"`
+}
+
+// NotRun is how many checks did not produce a finding, either because they do
+// not apply or because an earlier failure stopped the chain.
+func (s Summary) NotRun() int { return s.Skip + s.Blocked }
+
+// Build assembles a document from a finished run.
+func Build(target checks.Target, results []checks.Result, startedAt time.Time, duration time.Duration) Document {
+	doc := Document{
+		Tool:          "reachdoc",
+		Version:       netprobe.Version,
+		SchemaVersion: SchemaVersion,
+		StartedAt:     startedAt.UTC().Format(time.RFC3339),
+		DurationMS:    duration.Milliseconds(),
+		Target:        target,
+		Results:       results,
+		Summary:       summarise(results),
+	}
+	doc.Verdict = verdictFor(results)
+	doc.ExitCode = ExitCodeFor(results)
+	if doc.Results == nil {
+		doc.Results = []checks.Result{}
+	}
+	return doc
+}
+
+func summarise(results []checks.Result) Summary {
+	s := Summary{Total: len(results)}
+	for _, r := range results {
+		switch r.Status {
+		case checks.StatusPass:
+			s.Pass++
+		case checks.StatusWarn:
+			s.Warn++
+		case checks.StatusFail:
+			s.Fail++
+		case checks.StatusSkip:
+			s.Skip++
+		case checks.StatusBlocked:
+			s.Blocked++
+		}
+	}
+	return s
+}
+
+// verdictFor names the first real breakage. The chain is ordered by causality,
+// so the first failure is the cause and every later one is a consequence.
+func verdictFor(results []checks.Result) Verdict {
+	for _, r := range results {
+		if r.Status == checks.StatusFail {
+			return Verdict{Status: checks.StatusFail, CheckID: r.ID, Title: r.Title, Cause: r.Summary, Fix: r.Fix}
+		}
+	}
+	for _, r := range results {
+		if r.Status == checks.StatusWarn {
+			return Verdict{Status: checks.StatusWarn, CheckID: r.ID, Title: r.Title, Cause: r.Summary, Fix: r.Fix}
+		}
+	}
+	if len(results) == 0 {
+		return Verdict{Status: checks.StatusWarn, Cause: "Nothing was checked."}
+	}
+	return Verdict{
+		Status: checks.StatusPass,
+		Cause:  "Everything reachdoc can check from here is working. If the service is still unreachable, the problem is beyond this host's view: an ISP filtering the port, or something at the client's end.",
+	}
+}
+
+// ExitCodeFor maps a run onto a process exit status.
+func ExitCodeFor(results []checks.Result) int {
+	switch checks.Worst(results) {
+	case checks.StatusFail:
+		return ExitFail
+	case checks.StatusWarn:
+		return ExitWarn
+	default:
+		return ExitOK
+	}
+}
+
+// WriteJSON writes the document as indented JSON with a trailing newline.
+func WriteJSON(w io.Writer, doc Document) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(doc)
+}
