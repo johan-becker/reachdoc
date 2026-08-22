@@ -295,3 +295,16 @@ type Datagram struct {
 type PacketExchanger interface {
 	Exchange(ctx context.Context, network, addr string, payload []byte, maxReplies int) ([]Datagram, error)
 }
+
+// SourceAddrer reports the address this host would use as the source when it
+// sends to one destination.
+//
+// It exists for PCP, whose ANNOUNCE request carries "the source IPv4 or IPv6
+// address used by the PCP client when sending this PCP request" (RFC 6887
+// section 7.1). A server that checks the field -- miniupnpd and the PCP
+// daemons on consumer firmware do, in the header parse before the opcode is
+// even dispatched -- answers ADDRESS_MISMATCH when it disagrees, so the probe
+// has to know which of this host's addresses the route to the gateway picks.
+type SourceAddrer interface {
+	SourceAddr(ctx context.Context, dst netip.AddrPort) (netip.Addr, error)
+}

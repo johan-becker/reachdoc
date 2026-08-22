@@ -35,7 +35,9 @@ func TestWriteTextLaysOutTheChainAndTheVerdict(t *testing.T) {
 		"What to do",
 		"1. Ask the ISP for a public IPv4 address.",
 		"2. Or reach the service over IPv6.",
-		"5 checks, 1 passed, 1 warning(s), 1 failed, 2 not run  (exit 1)",
+		// sampleResults has one step that does not apply and one an earlier
+		// failure stopped, and the legend spells those differently.
+		"5 checks, 1 passed, 1 warning(s), 1 failed, 1 skipped, 1 not run  (exit 1)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the report does not contain %q\n---\n%s", want, got)
@@ -345,5 +347,44 @@ func TestWriteQuietColoursOnlyTheStatus(t *testing.T) {
 	}
 	if !strings.HasPrefix(coloured.String(), ansiRed+"fail"+ansiReset) {
 		t.Errorf("coloured quiet line = %q", coloured.String())
+	}
+}
+
+// "-" is a step that does not apply and "." is a step an earlier failure
+// stopped: the README's legend says so, and the closing line used to add them
+// together. A healthy run therefore ended with a count that reads as five
+// steps cut short by a failure that never happened.
+func TestSummaryLineCountsSkippedApartFromNotRun(t *testing.T) {
+	tests := []struct {
+		name    string
+		summary Summary
+		want    string
+	}{
+		{
+			name:    "steps that simply do not apply",
+			summary: Summary{Total: 18, Pass: 10, Warn: 3, Skip: 5},
+			want:    "18 checks, 10 passed, 3 warning(s), 5 skipped  (exit 2)",
+		},
+		{
+			name:    "a chain cut short at the first step",
+			summary: Summary{Total: 18, Fail: 1, Blocked: 17},
+			want:    "18 checks, 1 failed, 17 not run  (exit 1)",
+		},
+		{
+			name:    "both at once",
+			summary: Summary{Total: 18, Pass: 4, Fail: 1, Skip: 2, Blocked: 11},
+			want:    "18 checks, 4 passed, 1 failed, 2 skipped, 11 not run  (exit 1)",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			exit := ExitWarn
+			if tc.summary.Fail > 0 {
+				exit = ExitFail
+			}
+			if got := summaryLine(tc.summary, exit); got != tc.want {
+				t.Errorf("summaryLine = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -163,7 +163,32 @@ func externalProbeHost(env *Env) string {
 	return ""
 }
 
+// internalTarget is the address to point a port forward, or a split-horizon
+// DNS answer, at.
+//
+// It is not simply the first of this host's addresses. LANAddrs carries every
+// address the host holds, carrier-grade NAT space included, and they are
+// sorted numerically -- so on any machine running Tailscale the 100.64.0.0/10
+// tailnet address sorts ahead of the RFC 1918 one and used to win. A router
+// cannot route to a tailnet address: offering one as a forwarding target names
+// exactly the mistake reachdoc exists to catch, and --fix-script writes it
+// into a file the README tells the reader to run.
 func internalTarget(env *Env) string {
+	// RFC 1918 and RFC 4193 first: those are the addresses a router on this
+	// LAN can actually deliver to.
+	for _, a := range env.State.LANAddrs {
+		if netprobe.Classify(a) == netprobe.ClassPrivate {
+			return a.String()
+		}
+	}
+	// Then anything that is not carrier-grade space -- a host holding a public
+	// address directly is behind no NAT at all, and its own address is the
+	// right one to name.
+	for _, a := range env.State.LANAddrs {
+		if netprobe.Classify(a) != netprobe.ClassCGNAT {
+			return a.String()
+		}
+	}
 	if len(env.State.LANAddrs) > 0 {
 		return env.State.LANAddrs[0].String()
 	}

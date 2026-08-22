@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -165,4 +166,38 @@ func TestPathMTUDoesNotPrintAnUnknownInterfaceMTU(t *testing.T) {
 		}
 	}
 	wantMentions(t, got, "did not report")
+}
+
+// Windows holds no cached path MTU anywhere, so what it can report is the
+// egress link's own size. Reading that as a route MTU below the interface MTU
+// invents a discovery: "something upstream told this host that a full-size
+// packet was too big", about a host nothing upstream has said anything to.
+func TestPathMTUNeverReadsALinkMTUAsACachedDiscovery(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.GOOS = "windows"
+	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("192.168.1.25")}
+	env.Interfaces = &fake.Interfaces{Err: errors.New("the adapter list is not readable here")}
+	env.PathMTU = &fake.PathMTU{Reading: netprobe.MTUReading{
+		Interface: "Ethernet",
+		LinkMTU:   1420,
+		Source:    "netsh interface ipv4 show route",
+	}}
+
+	got := runPathMTU(context.Background(), env)
+
+	wantStatus(t, got, StatusWarn)
+	if got.Facts["route_mtu"] != 0 {
+		t.Errorf("route_mtu fact = %v, want 0: netsh reported no cached path MTU", got.Facts["route_mtu"])
+	}
+	if got.Facts["interface_mtu"] != 1420 {
+		t.Errorf("interface_mtu fact = %v, want the link MTU the platform reported", got.Facts["interface_mtu"])
+	}
+	for _, line := range append(got.Detail, got.Summary) {
+		for _, forbidden := range []string{"routing table reports", "already lowered", "cached path MTU"} {
+			if strings.Contains(line, forbidden) {
+				t.Errorf("a link MTU was reported as a cached discovery: %q", line)
+			}
+		}
+	}
+	wantMentions(t, got, "ethernet", "1420")
 }

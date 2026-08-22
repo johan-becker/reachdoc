@@ -1,6 +1,7 @@
 package netprobe
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -635,4 +636,321 @@ func asUPnPError(err error, target **UPnPError) bool {
 		err = u.Unwrap()
 	}
 	return false
+}
+
+// silentGateway answers SSDP and never answers the gateway's mapping port,
+// which is what a router with UPnP on and NAT-PMP off does. It waits for the
+// deadline rather than returning, because that is the only way a UDP probe
+// finds out that nothing is listening.
+type silentGateway struct {
+	answers map[string][][]byte
+
+	sent []string
+}
+
+func (g *silentGateway) Exchange(ctx context.Context, _, addr string, _ []byte, maxReplies int) ([]Datagram, error) {
+	g.sent = append(g.sent, addr)
+	if replies, ok := g.answers[addr]; ok {
+		var out []Datagram
+		for _, reply := range replies {
+			if len(out) >= maxReplies {
+				break
+			}
+			out = append(out, Datagram{Data: reply})
+		}
+		return out, nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The three protocols share one deadline, and UPnP is the only one of them
+// that can list a mapping. A gateway that ignores UDP 5351 used to spend the
+// whole budget on NAT-PMP and PCP, so the protocol most consumer routers
+// actually speak was never asked at all.
+func TestSystemPortMapperAsksUPnPBeforeTheSilentProtocols(t *testing.T) {
+	ex := &silentGateway{answers: map[string][][]byte{ssdpAddr: {[]byte(ssdpRouterReply)}}}
+	doer := &routerDoer{bodies: map[string]string{
+		"http://192.168.1.1:49000/igddesc.xml":                igdDescription,
+		"http://192.168.1.1:49000/igdupnp/control/WANIPConn1": soapNoSuchEntry,
+	}}
+	mapper := &SystemPortMapper{Exchange: ex, HTTP: doer, Timeout: 5 * time.Second}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	got, err := mapper.Discover(ctx, []Gateway{{Addr: netip.MustParseAddr("192.168.1.1")}}, 8096, "tcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+
+	if len(ex.sent) == 0 || ex.sent[0] != ssdpAddr {
+		t.Errorf("the first datagram went to %v, want the SSDP group first", ex.sent)
+	}
+	for _, sup := range got {
+		if sup.Service != PortMapUPnP {
+			continue
+		}
+		if !sup.Available || !sup.TableReadable {
+			t.Fatalf("UPnP support = %+v, want the router's description read", sup)
+		}
+		return
+	}
+	t.Fatalf("no UPnP result at all; the silent gateway ate the whole budget: %+v", got)
+}
+
+// RFC 6886 section 3.1: 250 ms, then double it. One five-second shot at a
+// gateway that says nothing is five seconds spent learning nothing.
+func TestSystemPortMapperRetransmitsRatherThanWaitingOnce(t *testing.T) {
+	// An SSDP answer that is not one gets the UPnP branch out of the way at
+	// once, so what this measures is the gateway probes alone.
+	ex := &silentGateway{answers: map[string][][]byte{ssdpAddr: {[]byte("NOTIFY * HTTP/1.1\r\n\r\n")}}}
+	mapper := &SystemPortMapper{Exchange: ex, Timeout: 300 * time.Millisecond}
+
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = mapper.Discover(ctx, []Gateway{{Addr: netip.MustParseAddr("192.168.1.1")}}, 8096, "tcp")
+	elapsed := time.Since(started)
+
+	var toGateway int
+	for _, addr := range ex.sent {
+		if addr == "192.168.1.1:5351" {
+			toGateway++
+		}
+	}
+	if toGateway != 2*len(natpmpBackoff) {
+		t.Errorf("%d datagrams reached the gateway, want %d: NAT-PMP and PCP each retransmit on the backoff schedule", toGateway, 2*len(natpmpBackoff))
+	}
+	if elapsed > 3*time.Second {
+		t.Errorf("the silent gateway took %s, want the backoff schedule rather than the whole 5s budget", elapsed)
+	}
+}
+
+// staticSource is a SourceAddrer that answers with one address, and records
+// what it was asked about.
+type staticSource struct {
+	addr netip.Addr
+	err  error
+
+	asked []netip.AddrPort
+}
+
+func (s *staticSource) SourceAddr(_ context.Context, dst netip.AddrPort) (netip.Addr, error) {
+	s.asked = append(s.asked, dst)
+	return s.addr, s.err
+}
+
+// RFC 6887 section 7.1 defines the ANNOUNCE client-address field as "the
+// source IPv4 or IPv6 address used by the PCP client when sending this PCP
+// request". Sending the gateway's address instead earns ADDRESS_MISMATCH from
+// every server that validates the header, which reads from here as a router
+// with PCP broken when in fact PCP works perfectly.
+func TestPCPAnnounceCarriesThisHostsAddressRatherThanTheGateways(t *testing.T) {
+	gw := netip.MustParseAddr("192.168.1.1")
+	source := &staticSource{addr: netip.MustParseAddr("192.168.1.50")}
+	ex := &scriptedExchanger{replies: map[string][][]byte{
+		"192.168.1.1:5351": {pcpReply(0, 0, 0, 4242)},
+	}}
+	mapper := &SystemPortMapper{Exchange: ex, Source: source, Timeout: time.Second}
+
+	if _, err := mapper.Discover(context.Background(), []Gateway{{Addr: gw}}, 8096, "tcp"); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+
+	var announce []byte
+	for _, call := range ex.sent {
+		if len(call.payload) == 24 {
+			announce = call.payload
+		}
+	}
+	if announce == nil {
+		t.Fatal("no PCP ANNOUNCE was sent at all")
+	}
+	want := pcpClientAddr(netip.MustParseAddr("192.168.1.50"))
+	if !bytes.Equal(announce[8:24], want) {
+		t.Errorf("client address = %v, want %v (::ffff:192.168.1.50)", announce[8:24], want)
+	}
+	if bytes.Equal(announce[8:24], pcpClientAddr(gw)) {
+		t.Error("the ANNOUNCE carries the gateway's own address, which is what ADDRESS_MISMATCH is for")
+	}
+	if len(source.asked) == 0 || source.asked[0].Addr() != gw {
+		t.Errorf("the source address was resolved for %v, want the gateway", source.asked)
+	}
+}
+
+// A host whose source address cannot be resolved sends the field empty. An
+// empty field is at worst unhelpful; the gateway's address is actively wrong.
+func TestPCPAnnounceLeavesTheClientAddressEmptyWhenItIsUnknown(t *testing.T) {
+	gw := netip.MustParseAddr("192.168.1.1")
+	ex := &scriptedExchanger{replies: map[string][][]byte{
+		"192.168.1.1:5351": {pcpReply(0, 0, 0, 4242)},
+	}}
+	mapper := &SystemPortMapper{
+		Exchange: ex,
+		Source:   &staticSource{err: ErrNotSupported},
+		Timeout:  time.Second,
+	}
+
+	if _, err := mapper.Discover(context.Background(), []Gateway{{Addr: gw}}, 8096, "tcp"); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, call := range ex.sent {
+		if len(call.payload) != 24 {
+			continue
+		}
+		if !bytes.Equal(call.payload[8:24], make([]byte, 16)) {
+			t.Errorf("client address = %v, want sixteen zero bytes", call.payload[8:24])
+		}
+	}
+}
+
+// The production wiring has to supply the source resolver, or every PCP probe
+// in the field goes out with an empty client address.
+func TestNewSystemPortMapperResolvesTheClientAddress(t *testing.T) {
+	if mapper := NewSystemPortMapper(nil, time.Second); mapper.Source == nil {
+		t.Error("NewSystemPortMapper wired no SourceAddrer, so PCP cannot name the client")
+	}
+}
+
+// sourcedExchanger answers with datagrams that carry the address they came
+// from, which is what the production exchanger records and what tells a
+// router's own answer apart from a neighbour's.
+type sourcedExchanger struct {
+	replies map[string][]Datagram
+
+	sent []exchangeCall
+}
+
+func (s *sourcedExchanger) Exchange(_ context.Context, network, addr string, payload []byte, maxReplies int) ([]Datagram, error) {
+	s.sent = append(s.sent, exchangeCall{network: network, addr: addr, payload: append([]byte(nil), payload...)})
+	var out []Datagram
+	for _, reply := range s.replies[addr] {
+		if len(out) >= maxReplies {
+			break
+		}
+		out = append(out, reply)
+	}
+	if len(out) == 0 {
+		return nil, ErrShortDatagram
+	}
+	return out, nil
+}
+
+func datagramFrom(addr string, data []byte) Datagram {
+	return Datagram{From: netip.MustParseAddrPort(addr), Data: data}
+}
+
+// M-SEARCH is unauthenticated multicast: anything on the LAN can answer first.
+// Fetching whatever LOCATION it names makes reachdoc a confused deputy for a
+// GET and a SOAP POST against any host and port the answering device likes.
+func TestUPnPIgnoresASearchAnswerThatPointsSomewhereElse(t *testing.T) {
+	const evil = "HTTP/1.1 200 OK\r\n" +
+		"ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n" +
+		"Location: http://127.0.0.1:8080/desc.xml\r\n\r\n"
+	ex := &sourcedExchanger{replies: map[string][]Datagram{
+		ssdpAddr: {datagramFrom("192.168.1.77:1900", []byte(evil))},
+	}}
+	doer := &routerDoer{bodies: map[string]string{}}
+	mapper := &SystemPortMapper{Exchange: ex, HTTP: doer, Timeout: 50 * time.Millisecond}
+
+	got, err := mapper.Discover(context.Background(), nil, 8096, "tcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(doer.urls) != 0 {
+		t.Fatalf("reachdoc fetched %v on the word of a device that does not own it", doer.urls)
+	}
+	for _, sup := range got {
+		if sup.Service != PortMapUPnP {
+			continue
+		}
+		if sup.Available {
+			t.Errorf("support = %+v, want UPnP not marked available on a spoofed answer", sup)
+		}
+		return
+	}
+	t.Fatal("the rejected answer was not reported at all")
+}
+
+// The router answering for itself is the ordinary case and has to keep working.
+func TestUPnPAcceptsTheAnswerFromTheDeviceThatOwnsIt(t *testing.T) {
+	const control = "http://192.168.1.1:49000/igdupnp/control/WANIPConn1"
+	ex := &sourcedExchanger{replies: map[string][]Datagram{
+		ssdpAddr: {datagramFrom("192.168.1.1:1900", []byte(ssdpRouterReply))},
+	}}
+	doer := &routerDoer{
+		bodies: map[string]string{
+			"http://192.168.1.1:49000/igddesc.xml": igdDescription,
+			control:                                soapMappingResponse,
+		},
+	}
+	mapper := &SystemPortMapper{Exchange: ex, HTTP: doer, Timeout: 50 * time.Millisecond}
+
+	got, err := mapper.Discover(context.Background(), nil, 8096, "tcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, sup := range got {
+		if sup.Service != PortMapUPnP {
+			continue
+		}
+		if !sup.Available || sup.Mapping == nil {
+			t.Fatalf("support = %+v, want the router's own answer read normally", sup)
+		}
+		return
+	}
+	t.Fatal("no UPnP result at all")
+}
+
+// <URLBase> is resolved before the control URL, so a description fetched from
+// the real router can still send the SOAP POST to a metadata service or a
+// loopback admin port.
+func TestUPnPRefusesAControlURLOnAnotherHost(t *testing.T) {
+	doc := strings.Replace(igdDescription,
+		"<specVersion>", "<URLBase>http://169.254.169.254/</URLBase><specVersion>", 1)
+	ex := &sourcedExchanger{replies: map[string][]Datagram{
+		ssdpAddr: {datagramFrom("192.168.1.1:1900", []byte(ssdpRouterReply))},
+	}}
+	doer := &routerDoer{bodies: map[string]string{
+		"http://192.168.1.1:49000/igddesc.xml": doc,
+	}}
+	mapper := &SystemPortMapper{Exchange: ex, HTTP: doer, Timeout: 50 * time.Millisecond}
+
+	if _, err := mapper.Discover(context.Background(), nil, 8096, "tcp"); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, action := range doer.actions {
+		t.Errorf("reachdoc issued %s against a control URL on another host", action)
+	}
+	for _, target := range doer.urls {
+		if strings.Contains(target, "169.254.169.254") {
+			t.Errorf("reachdoc fetched %s", target)
+		}
+	}
+}
+
+// A datagram on UDP 5351 from something that is not the gateway used to be
+// enough to report NAT-PMP as available, because a reply that fails to parse
+// still counted as one.
+func TestGatewayProtocolsIgnoreADatagramFromSomebodyElse(t *testing.T) {
+	ex := &sourcedExchanger{replies: map[string][]Datagram{
+		"192.168.1.1:5351": {datagramFrom("192.168.1.77:5351", natpmpReply(0, 4242, "45.83.12.9"))},
+	}}
+	mapper := &SystemPortMapper{Exchange: ex, Timeout: 20 * time.Millisecond}
+
+	got, err := mapper.Discover(context.Background(), []Gateway{{Addr: netip.MustParseAddr("192.168.1.1")}}, 8096, "tcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, sup := range got {
+		switch sup.Service {
+		case PortMapNATPMP, PortMapPCP:
+			if sup.Available {
+				t.Errorf("%s support = %+v, want a datagram from 192.168.1.77 ignored", sup.Service, sup)
+			}
+			if sup.ExternalIP.IsValid() {
+				t.Errorf("%s reported an external address of %s from a spoofed datagram", sup.Service, sup.ExternalIP)
+			}
+		}
+	}
 }

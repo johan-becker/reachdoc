@@ -182,3 +182,56 @@ func TestTheProxyChangesWhatTLSAndHTTPMean(t *testing.T) {
 	httpResult := runHTTP(context.Background(), env)
 	wantMentions(t, httpResult, "this answer came from cloudflare", "the origin is what has to be diagnosed")
 }
+
+// The 521/522/523/525 sentence is Cloudflare's. Four of the five built-in
+// providers emit none of those codes, and neither does a front end somebody
+// registered with --proxy-ranges, so putting another provider's name in front
+// of them is the check confidently saying the wrong thing.
+func TestProxiedFixKeepsCloudflaresCodesToCloudflare(t *testing.T) {
+	cloudflare := runProxiedName(context.Background(), proxiedEnv(t, fake.Records(300, "104.21.5.7"), nil))
+	wantMentions(t, cloudflare, "521", "522", "525")
+
+	for addr, name := range map[string]string{
+		"151.101.1.140": "Fastly",
+		"143.204.0.1":   "Amazon CloudFront",
+		"35.190.0.1":    "Google Cloud load balancing",
+		"23.32.0.1":     "Akamai",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := runProxiedName(context.Background(), proxiedEnv(t, fake.Records(300, addr), nil))
+			for _, fix := range got.Fix {
+				for _, code := range []string{"521", "522", "523", "525"} {
+					if strings.Contains(fix, code) {
+						t.Errorf("%s was given Cloudflare's %s: %q", name, code, fix)
+					}
+				}
+				if strings.Contains(fix, "Cloudflare") {
+					t.Errorf("%s's advice names Cloudflare: %q", name, fix)
+				}
+			}
+			wantMentions(t, got, "failed to reach the origin")
+		})
+	}
+}
+
+// A user's own front end can describe its own codes, and reachdoc then uses
+// them rather than the generic sentence.
+func TestProxiedFixUsesAProvidersOwnOriginErrors(t *testing.T) {
+	table := &netprobe.ProxyTable{Providers: []netprobe.ProxyProvider{{
+		Name:         "the VPS in Frankfurt",
+		OriginErrors: "nginx logs upstream timed out in /var/log/nginx/error.log.",
+		Prefixes:     []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")},
+	}}}
+	env := proxiedEnv(t, fake.Records(300, "203.0.113.9"), nil)
+	env.ProxyRanges = table
+
+	got := runProxiedName(context.Background(), env)
+
+	wantStatus(t, got, StatusWarn)
+	wantMentions(t, got, "upstream timed out")
+	for _, fix := range got.Fix {
+		if strings.Contains(fix, "521") {
+			t.Errorf("a user's own front end was given Cloudflare's codes: %q", fix)
+		}
+	}
+}

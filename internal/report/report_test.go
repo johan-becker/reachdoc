@@ -254,3 +254,62 @@ func TestVerdictWithoutAPresetSaysNothingAboutOne(t *testing.T) {
 		t.Errorf("verdict cause = %q", doc.Verdict.Cause)
 	}
 }
+
+// The preset is step 0 and not a network check at all. Taken in chain order
+// its warning outranked every network warning below it, so a run in which the
+// firewall was unreadable, no port-mapping protocol answered and the router
+// did not hairpin was summed up as "you are diagnosing a port that is not the
+// default", with the preset's service advice as what to do about it.
+func TestANetworkWarningOutranksThePresetsOpinion(t *testing.T) {
+	results := []checks.Result{
+		{ID: "service", Title: "Service preset", Status: checks.StatusWarn,
+			Summary: "jellyfin is being diagnosed on port 9096, which is not one of its defaults (8096 and 8920).",
+			Fix:     []string{"Docker: the container port has to be published, -p 8096:8096"}},
+		{ID: "local_firewall", Title: "Local firewall", Status: checks.StatusWarn,
+			Summary: "The local firewall state could not be established.",
+			Fix:     []string{"Re-run with sudo for a definite answer."}},
+		{ID: "hairpin_nat", Title: "Hairpin NAT", Status: checks.StatusWarn, Summary: "The router does not hairpin."},
+	}
+	doc := Build(target(t, "media.example.com:9096"), results, runStart, time.Second)
+
+	if doc.Verdict.CheckID != "local_firewall" {
+		t.Errorf("verdict = %+v, want the first network warning rather than the preset's", doc.Verdict)
+	}
+	for _, fix := range doc.Verdict.Fix {
+		if strings.Contains(fix, "8096:8096") {
+			t.Errorf("the verdict carries the preset's advice about another port: %q", fix)
+		}
+	}
+}
+
+// With nothing on the network to report, the preset's warning is the finding,
+// and it has to stay one.
+func TestThePresetWarningStandsWhenNothingElseWarns(t *testing.T) {
+	results := []checks.Result{
+		{ID: "service", Title: "Service preset", Status: checks.StatusWarn,
+			Summary: "jellyfin is being diagnosed on port 9096, which is not one of its defaults (8096 and 8920).",
+			Fix:     []string{"Check the port the service is really configured for."}},
+		{ID: "local_firewall", Title: "Local firewall", Status: checks.StatusPass, Summary: "The local firewall allows it."},
+	}
+	doc := Build(target(t, "media.example.com:9096"), results, runStart, time.Second)
+
+	if doc.Verdict.CheckID != "service" || doc.Verdict.Status != checks.StatusWarn {
+		t.Errorf("verdict = %+v, want the preset's warning", doc.Verdict)
+	}
+	if len(doc.Verdict.Fix) != 1 {
+		t.Errorf("verdict fix = %v, want the preset's own advice", doc.Verdict.Fix)
+	}
+}
+
+// A failure anywhere still wins outright: the chain is ordered by causality.
+func TestAFailureStillOutranksAPresetWarning(t *testing.T) {
+	results := []checks.Result{
+		{ID: "service", Title: "Service preset", Status: checks.StatusWarn, Summary: "diagnosed on an unusual port"},
+		{ID: "nat", Title: "NAT and CGNAT", Status: checks.StatusFail, Summary: "carrier-grade NAT"},
+	}
+	doc := Build(target(t, "media.example.com:9096"), results, runStart, time.Second)
+
+	if doc.Verdict.CheckID != "nat" || doc.Verdict.Status != checks.StatusFail {
+		t.Errorf("verdict = %+v, want the failure", doc.Verdict)
+	}
+}

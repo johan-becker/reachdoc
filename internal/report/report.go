@@ -113,10 +113,29 @@ func verdictFor(results []checks.Result) Verdict {
 			return Verdict{Status: checks.StatusFail, CheckID: r.ID, Title: r.Title, Cause: r.Summary, Fix: r.Fix}
 		}
 	}
-	for _, r := range results {
-		if r.Status == checks.StatusWarn {
-			return Verdict{Status: checks.StatusWarn, CheckID: r.ID, Title: r.Title, Cause: r.Summary, Fix: r.Fix}
+	// A warning from the service preset is an opinion about a port number, not
+	// a network finding, and it is the first entry in the chain. Taken in
+	// chain order it therefore outranked every network warning below it and
+	// became the MOST LIKELY CAUSE of a run in which the firewall was
+	// unreadable, no port-mapping protocol answered and the router did not
+	// hairpin -- carrying the preset's canned service advice as "What to do",
+	// and burying all three. The preset stands as the verdict only when
+	// nothing on the network warned, which is what the README promises.
+	var preset *checks.Result
+	for i, r := range results {
+		if r.Status != checks.StatusWarn {
+			continue
 		}
+		if r.ID == presetCheckID {
+			if preset == nil {
+				preset = &results[i]
+			}
+			continue
+		}
+		return Verdict{Status: checks.StatusWarn, CheckID: r.ID, Title: r.Title, Cause: r.Summary, Fix: r.Fix}
+	}
+	if preset != nil {
+		return Verdict{Status: checks.StatusWarn, CheckID: preset.ID, Title: preset.Title, Cause: preset.Summary, Fix: preset.Fix}
 	}
 	if len(results) == 0 {
 		return Verdict{Status: checks.StatusWarn, Cause: "Nothing was checked."}
@@ -143,11 +162,16 @@ func verdictFor(results []checks.Result) Verdict {
 	return verdict
 }
 
+// presetCheckID is the id of the service preset step. It is step 0 and not a
+// network check at all, which is why the verdict treats it apart from the
+// rest of the chain.
+const presetCheckID = "service"
+
 // presetAdvice returns the service preset's remediation, which a passing
 // preset check carries precisely so that the verdict can pick it up here.
 func presetAdvice(results []checks.Result) []string {
 	for _, r := range results {
-		if r.ID == "service" && r.Status == checks.StatusPass {
+		if r.ID == presetCheckID && r.Status == checks.StatusPass {
 			return r.Fix
 		}
 	}

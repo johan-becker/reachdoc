@@ -464,13 +464,22 @@ func (m PortMapping) String() string {
 type SystemPortMapper struct {
 	Exchange PacketExchanger
 	HTTP     HTTPDoer
-	Timeout  time.Duration
+	// Source resolves this host's own address on the route to the gateway,
+	// which is what a PCP ANNOUNCE has to carry. Without one the field goes
+	// out empty rather than wrong.
+	Source  SourceAddrer
+	Timeout time.Duration
 }
 
 // NewSystemPortMapper wires a port mapper. The HTTP client must not follow
 // redirects and must not use a proxy; the caller in cmd/reachdoc supplies one.
 func NewSystemPortMapper(http HTTPDoer, timeout time.Duration) *SystemPortMapper {
-	return &SystemPortMapper{Exchange: UDPExchanger{Timeout: timeout}, HTTP: http, Timeout: timeout}
+	return &SystemPortMapper{
+		Exchange: UDPExchanger{Timeout: timeout},
+		HTTP:     http,
+		Source:   UDPSourceAddr{},
+		Timeout:  timeout,
+	}
 }
 
 func (s *SystemPortMapper) Discover(ctx context.Context, gateways []Gateway, port int, proto string) ([]PortMapSupport, error) {
@@ -479,6 +488,14 @@ func (s *SystemPortMapper) Discover(ctx context.Context, gateways []Gateway, por
 	}
 	var out []PortMapSupport
 	if s.Exchange != nil {
+		// UPnP goes first because it is the only one of the three that can list
+		// an existing mapping, which is the answer this whole check exists to
+		// produce. Asked last, it got whatever the other two left of the
+		// budget -- and a router that ignores UDP 5351 leaves nothing, so the
+		// one protocol most consumer routers actually speak was never asked.
+		if upnp, ok := s.upnp(ctx, port, proto); ok {
+			out = append(out, upnp)
+		}
 		for _, gw := range gateways {
 			addr := gw.Addr.Unmap().WithZone("")
 			if !addr.Is4() {
@@ -489,9 +506,6 @@ func (s *SystemPortMapper) Discover(ctx context.Context, gateways []Gateway, por
 			out = append(out, s.natpmp(ctx, addr))
 			out = append(out, s.pcp(ctx, addr))
 		}
-		if upnp, ok := s.upnp(ctx, port, proto); ok {
-			out = append(out, upnp)
-		}
 	}
 	if len(out) == 0 {
 		return nil, ErrNotSupported
@@ -499,9 +513,100 @@ func (s *SystemPortMapper) Discover(ctx context.Context, gateways []Gateway, por
 	return out, nil
 }
 
+// natpmpBackoff is the retransmission schedule for NAT-PMP and PCP.
+//
+// RFC 6886 section 3.1 asks for a 250 ms first timeout, doubled on every
+// retry, rather than one long wait, and the reason shows up on any router that
+// ignores UDP 5351: it says nothing at all, so a single five-second shot burns
+// five seconds to learn nothing and leaves none of the step's budget for the
+// protocol that can actually answer the question.
+var natpmpBackoff = []time.Duration{
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+}
+
+// fromAddr keeps only the datagrams one address sent.
+//
+// A UDP socket accepts a datagram from anybody, and both NAT-PMP and PCP live
+// on a port any program on the LAN can write to. A spoofed reply that fails to
+// parse used to be enough to mark the protocol available, which reports a
+// mapping protocol the router does not speak.
+//
+// A datagram whose source the exchanger did not report is kept: only a test
+// double leaves it empty, and refusing it would mean refusing every reply.
+func fromAddr(replies []Datagram, addr netip.Addr) []Datagram {
+	out := make([]Datagram, 0, len(replies))
+	for _, reply := range replies {
+		if !reply.From.Addr().IsValid() || reply.From.Addr().Unmap() == addr.Unmap() {
+			out = append(out, reply)
+		}
+	}
+	return out
+}
+
+// urlHostIs reports whether a URL names one address as its host. The port is
+// free: a router serves its description on whatever port it likes.
+//
+// A URL that names something other than an address literal is refused. Real
+// IGDs put their own address in LOCATION, and resolving a name here would let
+// the answering device choose which host reachdoc talks to.
+func urlHostIs(raw string, addr netip.Addr) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host, err := netip.ParseAddr(u.Hostname())
+	if err != nil {
+		return false
+	}
+	return host.Unmap() == addr.Unmap()
+}
+
+// searchTimeout bounds the SSDP search. Responders may wait up to ssdpMX
+// seconds before answering, so it can never be shorter than that.
+func (s *SystemPortMapper) searchTimeout() time.Duration {
+	timeout := s.Timeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	if min := ssdpMX * time.Second; timeout < min {
+		return min
+	}
+	return timeout
+}
+
+// exchangeGateway sends one read-only request to the gateway's mapping port,
+// retransmitting on the schedule above until something answers.
+func (s *SystemPortMapper) exchangeGateway(ctx context.Context, gw netip.Addr, payload []byte) ([]Datagram, error) {
+	addr := netip.AddrPortFrom(gw, natpmpPort).String()
+	var err error
+	for _, attempt := range natpmpBackoff {
+		if ctx.Err() != nil {
+			break
+		}
+		if s.Timeout > 0 && attempt > s.Timeout {
+			// Never wait longer for one datagram than the caller's per-operation
+			// budget: --timeout is what the user asked for.
+			attempt = s.Timeout
+		}
+		actx, cancel := context.WithTimeout(ctx, attempt)
+		var replies []Datagram
+		replies, err = s.Exchange.Exchange(actx, "udp4", addr, payload, 1)
+		cancel()
+		if replies = fromAddr(replies, gw); err == nil && len(replies) > 0 {
+			return replies, nil
+		}
+	}
+	if err == nil {
+		err = fmt.Errorf("no answer from %s", addr)
+	}
+	return nil, err
+}
+
 func (s *SystemPortMapper) natpmp(ctx context.Context, gw netip.Addr) PortMapSupport {
 	sup := PortMapSupport{Service: PortMapNATPMP, Router: gw.String()}
-	replies, err := s.Exchange.Exchange(ctx, "udp4", netip.AddrPortFrom(gw, natpmpPort).String(), EncodeNATPMPExternalAddrRequest(), 1)
+	replies, err := s.exchangeGateway(ctx, gw, EncodeNATPMPExternalAddrRequest())
 	if err != nil || len(replies) == 0 {
 		sup.Notes = append(sup.Notes, "The gateway did not answer NAT-PMP.")
 		if err != nil {
@@ -522,9 +627,25 @@ func (s *SystemPortMapper) natpmp(ctx context.Context, gw netip.Addr) PortMapSup
 	return sup
 }
 
+// clientAddr is the address a PCP ANNOUNCE has to carry: this host's own
+// source address on the route to the gateway (RFC 6887 section 7.1), never the
+// gateway's. A server that validates the field answers ADDRESS_MISMATCH to
+// anything else, which reads from here as a router that has PCP broken when in
+// fact it works.
+func (s *SystemPortMapper) clientAddr(ctx context.Context, gw netip.Addr) netip.Addr {
+	if s.Source == nil {
+		return netip.Addr{}
+	}
+	addr, err := s.Source.SourceAddr(ctx, netip.AddrPortFrom(gw, natpmpPort))
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addr.Unmap().WithZone("")
+}
+
 func (s *SystemPortMapper) pcp(ctx context.Context, gw netip.Addr) PortMapSupport {
 	sup := PortMapSupport{Service: PortMapPCP, Router: gw.String()}
-	replies, err := s.Exchange.Exchange(ctx, "udp4", netip.AddrPortFrom(gw, natpmpPort).String(), EncodePCPAnnounce(gw), 1)
+	replies, err := s.exchangeGateway(ctx, gw, EncodePCPAnnounce(s.clientAddr(ctx, gw)))
 	if err != nil || len(replies) == 0 {
 		sup.Notes = append(sup.Notes, "The gateway did not answer PCP.")
 		if err != nil {
@@ -550,19 +671,47 @@ func (s *SystemPortMapper) pcp(ctx context.Context, gw netip.Addr) PortMapSuppor
 // for the external address, then ask whether a mapping for this port exists.
 func (s *SystemPortMapper) upnp(ctx context.Context, port int, proto string) (PortMapSupport, bool) {
 	sup := PortMapSupport{Service: PortMapUPnP}
-	replies, err := s.Exchange.Exchange(ctx, "udp4", ssdpAddr, EncodeSSDPSearch(deviceIGD1, ssdpMX), 4)
+	// The search is bounded on its own, so that a network where nothing answers
+	// multicast cannot spend the budget the gateway probes still need.
+	sctx, cancel := context.WithTimeout(ctx, s.searchTimeout())
+	replies, err := s.Exchange.Exchange(sctx, "udp4", ssdpAddr, EncodeSSDPSearch(deviceIGD1, ssdpMX), 4)
+	cancel()
 	if err != nil || len(replies) == 0 {
 		return sup, false
 	}
+	// M-SEARCH is unauthenticated multicast, so anything on the LAN can answer
+	// first. The device that answered is the only device its LOCATION may name:
+	// without that test a compromised IoT gadget can point reachdoc's GET and
+	// its SOAP POST at any host and port it likes, and have its own
+	// friendlyName printed as "the router identifies itself as".
 	var found SSDPResponse
+	var source netip.Addr
+	elsewhere := 0
 	for _, reply := range replies {
 		resp, perr := ParseSSDPResponse(reply.Data)
-		if perr == nil {
+		if perr != nil {
+			continue
+		}
+		from := reply.From.Addr()
+		if !from.IsValid() {
+			// The exchanger did not report a source; only a test double does
+			// that, and there is nothing to compare against.
 			found = resp
 			break
 		}
+		if !urlHostIs(resp.Location, from) {
+			elsewhere++
+			continue
+		}
+		found, source = resp, from.Unmap()
+		break
 	}
 	if found.Location == "" {
+		if elsewhere > 0 {
+			sup.Notes = append(sup.Notes, fmt.Sprintf("%d SSDP answer(s) pointed their description at a host other than the one that sent them, and were ignored.", elsewhere))
+			sup.Err = "no UPnP device on this network answered for itself"
+			return sup, true
+		}
 		return sup, false
 	}
 	sup.Available = true
@@ -580,6 +729,14 @@ func (s *SystemPortMapper) upnp(ctx context.Context, port int, proto string) (Po
 	conn, err := ParseUPnPDeviceDescription(doc, found.Location)
 	if err != nil {
 		sup.Err = err.Error()
+		return sup, true
+	}
+	if source.IsValid() && !urlHostIs(conn.ControlURL, source) {
+		// The control URL is resolved against the description's own URL or
+		// against a <URLBase> inside it, so a description can send the SOAP
+		// POST anywhere at all -- a loopback admin port, a metadata service,
+		// another machine on the LAN.
+		sup.Err = fmt.Sprintf("the device description at %s puts its control URL on another host, so reachdoc asked it nothing", found.Location)
 		return sup, true
 	}
 	if conn.FriendlyName != "" {

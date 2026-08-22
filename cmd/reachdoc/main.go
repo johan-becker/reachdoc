@@ -255,41 +255,12 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 		return opts, nil
 	}
 
-	opts.presets = checks.DefaultPresets()
-	if opts.presetFile != "" {
-		if err := addPresetFile(opts.presets, opts.presetFile); err != nil {
-			return nil, err
-		}
-	}
-	if opts.preset != "" {
-		var ok bool
-		if opts.presetDef, ok = opts.presets.Lookup(opts.preset); !ok {
-			return nil, fmt.Errorf("--preset %q is not a service reachdoc knows; the ones it does are %s (--list-presets shows them, --preset-file adds your own)",
-				opts.preset, strings.Join(opts.presets.Names(), ", "))
-		}
-	}
-	if opts.listPresets {
-		return opts, nil
-	}
-	if opts.explain != "" {
-		var ok bool
-		if opts.explanation, ok = checks.Explain(opts.explain); !ok {
-			return nil, fmt.Errorf("--explain %q is not a check reachdoc runs; the ones it does are %s",
-				opts.explain, strings.Join(checks.ExplainIDs(), ", "))
-		}
-		return opts, nil
-	}
-
-	switch fs.NArg() {
-	case 0:
-		fs.Usage()
-		return nil, errors.New("no target given")
-	case 1:
-		opts.target = fs.Arg(0)
-	default:
-		return nil, fmt.Errorf("one target at a time, got %d: %s", fs.NArg(), strings.Join(fs.Args(), " "))
-	}
-
+	// Every flag is checked here, before --list-presets and --explain return.
+	// Those two produce output without a target, and validating after them
+	// meant "reachdoc --explain nat --color=purpel --json --quiet" exited 0
+	// with no error and no colour, while each of those flags on its own with a
+	// target was correctly rejected. A rule that only applies to some
+	// invocations is not a rule the README can describe.
 	if opts.timeout <= 0 {
 		return nil, fmt.Errorf("--timeout must be positive, got %s", opts.timeout)
 	}
@@ -315,6 +286,43 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	}
 	if opts.external && strings.TrimSpace(opts.externalProber) == "" {
 		return nil, errors.New("--external needs --external-prober=URL: reachdoc will not send your address and port to a service it picked for you.\n  " + netprobe.ProbeContract)
+	}
+
+	opts.presets = checks.DefaultPresets()
+	if opts.presetFile != "" {
+		if err := addPresetFile(opts.presets, opts.presetFile); err != nil {
+			return nil, err
+		}
+	}
+	if opts.preset != "" {
+		var ok bool
+		if opts.presetDef, ok = opts.presets.Lookup(opts.preset); !ok {
+			return nil, fmt.Errorf("--preset %q is not a service reachdoc knows; the ones it does are %s (--list-presets shows them, --preset-file adds your own)",
+				opts.preset, strings.Join(opts.presets.Names(), ", "))
+		}
+	}
+	if opts.listPresets {
+		return opts, nil
+	}
+	if opts.explain != "" {
+		var ok bool
+		if opts.explanation, ok = checks.Explain(opts.explain); !ok {
+			return nil, fmt.Errorf("--explain %q is not a check reachdoc runs; the ones it does are %s",
+				opts.explain, strings.Join(checks.ExplainIDs(), ", "))
+		}
+		return opts, nil
+	}
+
+	// Only the target itself is left below them: it is the one requirement
+	// those two modes really are exempt from.
+	switch fs.NArg() {
+	case 0:
+		fs.Usage()
+		return nil, errors.New("no target given")
+	case 1:
+		opts.target = fs.Arg(0)
+	default:
+		return nil, fmt.Errorf("one target at a time, got %d: %s", fs.NArg(), strings.Join(fs.Args(), " "))
 	}
 
 	var err error

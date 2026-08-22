@@ -7,6 +7,55 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). T
 `--json` document carries its own `schema_version`, which is versioned separately from
 the release: fields are added, never removed or repurposed, without incrementing it.
 
+## [Unreleased]
+
+### Fixed
+
+- **nftables is read one address family at a time.** `nft list ruleset` prints a table
+  per family, and every host using iptables-nft — the default on Debian and Ubuntu —
+  shows `table ip filter` and `table ip6 filter` side by side. The walk folded them into
+  one family-blind verdict, so an IPv4 accept answered the IPv6 firewall step, and an
+  explicit `ip6` drop beside an `ip` accept was invisible in both.
+- **Each port-mapping protocol gets its own share of the budget.** The three protocols
+  shared one deadline and each UDP exchange could take the whole per-operation timeout,
+  so a router that ignores UDP 5351 spent ten seconds saying nothing and UPnP — the only
+  one of the three that can enumerate mappings — was never asked. UPnP now goes first,
+  NAT-PMP and PCP retransmit on the RFC 6886 §3.1 schedule, and the check's budget grows
+  with the number of IPv4 gateways.
+- **PCP ANNOUNCE carries this host's own address** rather than the gateway's, which is
+  what RFC 6887 §7.1 defines the field as and what a server that validates it expects.
+  The probe was earning `ADDRESS_MISMATCH` from routers where PCP works.
+- **A port-mapping answer is believed only from the router.** SSDP M-SEARCH is
+  unauthenticated multicast: reachdoc took the first reply that parsed and fetched
+  whatever `LOCATION` it named, then POSTed SOAP to a control URL resolved against that
+  document. The SSDP source is now compared with the `LOCATION` host, a control URL on
+  another host is refused, and datagrams that did not come from the gateway are dropped.
+- **The Windows path MTU follows the route to the destination** (`netsh interface ipv4
+  show route`) instead of returning the smallest MTU anywhere on the host. A WireGuard or
+  Tailscale adapter that was merely up used to win, and being below the interface MTU it
+  was then reported as a cached path MTU discovery that had never happened.
+- **The generated `--fix-script` quotes what it interpolates.** A quote in the target's
+  host used to end an assignment and leave the remainder as a live command in a `set -eu`
+  script — which `sh -n` parses happily — and a newline in the recorded invocation ended
+  the `# Produced by` comment. The PowerShell script no longer assigns `$HOST`, a
+  read-only automatic variable whose assignment aborted the whole script on its third
+  line.
+- **A network warning outranks the preset's opinion** in the verdict. The preset is step
+  0 and not a network check, and its warning used to become the MOST LIKELY CAUSE of a
+  run with three real network warnings below it.
+- **A tailnet address is never offered as a forwarding target.** On a host running
+  Tailscale the 100.64.0.0/10 address sorted ahead of the RFC 1918 one, so the
+  port-mapping, hairpin and external steps named an address no router can deliver to —
+  and `--fix-script` wrote it into a file.
+- **No split-horizon DNS advice for an address literal**, which contradicted the same
+  report four steps later, and **no Cloudflare status codes for providers that do not
+  emit them** — `origin_errors` is now a per-provider field that `--proxy-ranges` can set.
+- **Skipped steps are counted apart from the ones an earlier failure stopped**, matching
+  the legend the README prints two paragraphs above the count.
+- **`--list-presets` and `--explain` validate their flags** instead of returning before
+  the `--color`, output-mode, `--watch` and `--external` checks and silently accepting
+  contradictory ones.
+
 ## [0.2.0] - 2026-08-22
 
 The chain grows from twelve ordered checks to eighteen, and the tool grows a face:
@@ -193,5 +242,6 @@ First release.
 - **No dependencies.** `go.mod` has no `require` block, there is no `go.sum` and no
   vendor directory. CI fails the build if that ever stops being true.
 
+[Unreleased]: https://github.com/johan-becker/reachdoc/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/johan-becker/reachdoc/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/johan-becker/reachdoc/releases/tag/v0.1.0

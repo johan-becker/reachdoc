@@ -101,6 +101,39 @@ func (SystemEgress) EgressAddr(ctx context.Context, network string) (netip.Addr,
 	return addr.Unmap().WithZone(""), nil
 }
 
+// UDPSourceAddr is the production SourceAddrer.
+//
+// It "connects" a UDP socket to the destination, which sends no packet at all:
+// it only makes the kernel pick the route, and with the route the source
+// address that route implies. That is the address PCP's ANNOUNCE has to carry,
+// and it is not the gateway's.
+type UDPSourceAddr struct{}
+
+func (UDPSourceAddr) SourceAddr(ctx context.Context, dst netip.AddrPort) (netip.Addr, error) {
+	if !dst.Addr().IsValid() {
+		return netip.Addr{}, ErrNotSupported
+	}
+	network := "udp6"
+	if dst.Addr().Unmap().Is4() {
+		network = "udp4"
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, network, dst.String())
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	defer conn.Close()
+	ua, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return netip.Addr{}, ErrNotSupported
+	}
+	addr, ok := netip.AddrFromSlice(ua.IP)
+	if !ok {
+		return netip.Addr{}, ErrNotSupported
+	}
+	return addr.Unmap().WithZone(""), nil
+}
+
 // ExecCommander is the production Commander.
 type ExecCommander struct{}
 

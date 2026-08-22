@@ -770,3 +770,127 @@ func TestFirewallStatusesDefaultToCoveringBothFamilies(t *testing.T) {
 		t.Error("a ufw verdict has to answer for both families")
 	}
 }
+
+// nftMixedFamilies is what "nft list ruleset" prints on any host using
+// iptables-nft: a table per family, side by side, with different rules in
+// each. Reading them as one ruleset is how an IPv4 accept comes to answer a
+// question about IPv6.
+const nftMixedFamilies = `table ip filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		tcp dport 8096 accept
+	}
+}
+table ip6 filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+	}
+}
+`
+
+func TestParseNFTablesByFamilyKeepsTheTwoTablesApart(t *testing.T) {
+	got := ParseNFTablesByFamily(nftMixedFamilies, 8096, "tcp")
+	if len(got) != 2 {
+		t.Fatalf("got %d verdicts, want one per family: %+v", len(got), got)
+	}
+
+	v4, v6 := got[0], got[1]
+	if v4.Family != FamilyIPv4 || v4.PortAllowed != Yes {
+		t.Errorf("IPv4 verdict = %+v, want the accept in table ip filter", v4)
+	}
+	if v6.Family != FamilyIPv6 || v6.PortAllowed != No {
+		t.Errorf("IPv6 verdict = %+v, want the drop policy of table ip6 filter", v6)
+	}
+	if v6.Family.Covers(FamilyIPv4) || v4.Family.Covers(FamilyIPv6) {
+		t.Error("a family-specific nftables verdict must not answer for the other family")
+	}
+}
+
+// An explicit drop in one family used to be invisible in both, because the
+// walk shared its allowed and dropped flags across every table.
+func TestParseNFTablesByFamilyDoesNotShareAWalkBetweenFamilies(t *testing.T) {
+	ruleset := `table ip filter {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		tcp dport 8096 accept
+	}
+}
+table ip6 filter {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		tcp dport 8096 drop
+	}
+}
+`
+	got := ParseNFTablesByFamily(ruleset, 8096, "tcp")
+	if len(got) != 2 {
+		t.Fatalf("got %d verdicts, want one per family: %+v", len(got), got)
+	}
+	if got[0].PortAllowed != Yes {
+		t.Errorf("IPv4 verdict = %+v, want allowed", got[0])
+	}
+	if got[1].PortAllowed != No {
+		t.Errorf("IPv6 verdict = %+v, want the ip6 drop rule to decide it", got[1])
+	}
+}
+
+// A ruleset written in the inet family covers both at once, so there is only
+// one answer to give and only one verdict to give it in.
+func TestParseNFTablesByFamilyLeavesAnInetRulesetWhole(t *testing.T) {
+	got := ParseNFTablesByFamily(nftRuleset, 22, "tcp")
+	if len(got) != 1 {
+		t.Fatalf("got %d verdicts, want one: %+v", len(got), got)
+	}
+	if got[0].Family != FamilyBoth {
+		t.Errorf("family = %q, want both", got[0].Family)
+	}
+	if !got[0].Family.Covers(FamilyIPv4) || !got[0].Family.Covers(FamilyIPv6) {
+		t.Error("an inet ruleset answers for both families")
+	}
+}
+
+// The single-verdict form has to be safe for a caller that wants one answer:
+// the family that denies the port decides, because the port is only reachable
+// where the ruleset lets it in.
+func TestParseNFTablesTakesTheStrictestFamily(t *testing.T) {
+	got := ParseNFTables(nftMixedFamilies, 8096, "tcp")
+	if got.PortAllowed != No {
+		t.Errorf("got %+v, want the IPv6 drop to decide the combined verdict", got)
+	}
+	if got.Family != FamilyBoth {
+		t.Errorf("family = %q, want both for a combined verdict", got.Family)
+	}
+}
+
+// The two checks read the same Inspect output through a family filter, so a
+// mixed ruleset has to reach them as two statuses rather than one.
+func TestSystemFirewallReportsBothNFTablesFamilies(t *testing.T) {
+	cmd := &stubCommander{
+		paths: map[string]string{"nft": "/usr/sbin/nft"},
+		out:   map[string][]byte{"nft list ruleset": []byte(nftMixedFamilies)},
+	}
+	fw := &SystemFirewall{GOOS: "linux", Cmd: cmd}
+
+	got, err := fw.Inspect(context.Background(), 8096, "tcp")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d statuses, want one per family: %+v", len(got), got)
+	}
+	var v4, v6 []FirewallStatus
+	for _, st := range got {
+		if st.Family.Covers(FamilyIPv4) {
+			v4 = append(v4, st)
+		}
+		if st.Family.Covers(FamilyIPv6) {
+			v6 = append(v6, st)
+		}
+	}
+	if len(v4) != 1 || v4[0].PortAllowed != Yes {
+		t.Errorf("the IPv4 step sees %+v, want one allowing verdict", v4)
+	}
+	if len(v6) != 1 || v6[0].PortAllowed != No {
+		t.Errorf("the IPv6 step sees %+v, want one blocking verdict", v6)
+	}
+}

@@ -231,3 +231,87 @@ func TestGeneratedScriptIsValidShell(t *testing.T) {
 		t.Fatalf("the generated script does not parse: %v\n%s\n---\n%s", err, out, script)
 	}
 }
+
+// ParseTarget applies no character-set validation to a host name, and the
+// whole safety model of this feature is that the file can be read and then
+// run. A quote in the host used to end the assignment and leave whatever
+// followed it as a live command in a "set -eu" script -- and `sh -n` parses
+// the result happily, so the repo's own syntax guard could not see it.
+func TestWriteFixScriptQuotesAHostThatCarriesAQuote(t *testing.T) {
+	doc := Build(target(t, `tcp://x';id;':8096`), []checks.Result{blockedFirewall()}, runStart, time.Second)
+	var out strings.Builder
+	if err := WriteFixScript(&out, doc, ScriptOptions{GOOS: "linux"}); err != nil {
+		t.Fatalf("WriteFixScript: %v", err)
+	}
+	got := out.String()
+
+	if !strings.Contains(got, `HOST='x'\'';id;'\'''`) {
+		t.Errorf("the host was not escaped for the shell:\n%s", got)
+	}
+	if strings.Contains(got, "HOST='x';id;''") {
+		t.Errorf("the script still runs id:\n%s", got)
+	}
+	for _, line := range strings.Split(got, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "HOST=") {
+			continue
+		}
+		if strings.Contains(trimmed, "id;") || strings.HasPrefix(trimmed, "id") {
+			t.Errorf("an injected command reached a line of its own: %q", line)
+		}
+	}
+}
+
+// clean() deliberately keeps newlines, because a configuration snippet needs
+// them. A newline in the invocation therefore used to end the "# Produced by"
+// comment and leave the rest of the argv as a live line.
+func TestWriteFixScriptCommentsEveryLineOfTheHeader(t *testing.T) {
+	doc := Build(target(t, "tcp://192.168.1.25:8096"), []checks.Result{blockedFirewall()}, runStart, time.Second)
+	var out strings.Builder
+	err := WriteFixScript(&out, doc, ScriptOptions{
+		GOOS:    "linux",
+		Command: "reachdoc --fix-script --external-prober http://x\nrm -rf /tmp/PWNED --public-ip 203.0.113.10 tcp://127.0.0.1:8096",
+	})
+	if err != nil {
+		t.Fatalf("WriteFixScript: %v", err)
+	}
+	got := out.String()
+
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "rm ") {
+			t.Errorf("the second line of the invocation is a live command: %q\n---\n%s", line, got)
+		}
+	}
+	if !strings.Contains(got, "# rm -rf /tmp/PWNED") {
+		t.Errorf("the wrapped remainder was not commented:\n%s", got)
+	}
+}
+
+// $Host is a read-only PowerShell automatic variable, and the script sets
+// $ErrorActionPreference = 'Stop' before it, so assigning it aborted the whole
+// script on its third line -- before any remediation ran.
+func TestWriteFixScriptDoesNotAssignAPowerShellAutomaticVariable(t *testing.T) {
+	got := fixScript(t, "windows", []checks.Result{blockedFirewall()})
+
+	for _, line := range strings.Split(got, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToLower(trimmed), "$host ") || strings.HasPrefix(strings.ToLower(trimmed), "$host=") {
+			t.Errorf("the script assigns the read-only automatic variable $Host: %q", line)
+		}
+	}
+	if !strings.Contains(got, "$REACHDOC_HOST = '192.168.1.25'") {
+		t.Errorf("the target's host is not recorded at all:\n%s", got)
+	}
+}
+
+// PowerShell escapes a single quote by doubling it, not with a backslash.
+func TestWriteFixScriptQuotesForPowerShell(t *testing.T) {
+	doc := Build(target(t, `tcp://x'y:8096`), nil, runStart, time.Second)
+	var out strings.Builder
+	if err := WriteFixScript(&out, doc, ScriptOptions{GOOS: "windows"}); err != nil {
+		t.Fatalf("WriteFixScript: %v", err)
+	}
+	if got := out.String(); !strings.Contains(got, "$REACHDOC_HOST = 'x''y'") {
+		t.Errorf("the host was not escaped for PowerShell:\n%s", got)
+	}
+}

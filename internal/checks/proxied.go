@@ -108,13 +108,27 @@ func proxiedFix(provider netprobe.ProxyProvider, host string, env *Env) []string
 	}
 	fix := []string{
 		fmt.Sprintf("Diagnose the origin, not the edge: run reachdoc on the machine that serves %s, against its own address and port -- reachdoc --port %d %s.", host, env.Target.Port, origin),
-		fmt.Sprintf("If %s reports a 5xx of its own, that is the origin failing, not the proxy: Cloudflare's 521 means the origin refused the connection, 522 means it timed out (almost always the origin's firewall dropping the proxy's addresses), 523 means it was unreachable and 525 means the TLS handshake with the origin failed.", provider.Name),
+		fmt.Sprintf("If %s reports a 5xx of its own, that is the origin failing, not the proxy: %s", provider.Name, originErrorAdvice(provider)),
 		fmt.Sprintf("If the origin's firewall only allows %s's ranges, check the list is current. A provider that adds a range locks itself out of an origin that has not updated.", provider.Name),
 	}
 	if provider.Note != "" {
 		fix = append(fix, fmt.Sprintf("If you meant to publish your own address instead, turn the proxy off for this record. %s", provider.Note))
 	}
 	return fix
+}
+
+// originErrorAdvice says how one provider reports a failing origin.
+//
+// Cloudflare's 521, 522, 523 and 525 are Cloudflare's. Fastly, CloudFront,
+// Google's load balancer and Akamai emit none of them, and neither does a
+// reverse proxy somebody registered with --proxy-ranges, so quoting them under
+// another provider's name is reachdoc confidently saying the wrong thing in
+// the one check written to stop it doing that.
+func originErrorAdvice(provider netprobe.ProxyProvider) string {
+	if provider.OriginErrors != "" {
+		return provider.OriginErrors
+	}
+	return "an edge that answers 5xx while your own logs show nothing has usually failed to reach the origin at all -- refused, timed out, or dropped by a firewall that does not allow the proxy's addresses. The provider's own status page names its codes."
 }
 
 // proxiedBy reports the provider announcing every address in a set. It insists

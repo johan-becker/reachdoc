@@ -17,6 +17,12 @@ type ProxyProvider struct {
 	// Note is provider-specific advice, shown when a name resolves into these
 	// ranges.
 	Note string `json:"note,omitempty"`
+	// OriginErrors says how this provider reports a failure of the origin
+	// rather than of itself, which no two of them spell the same way:
+	// Cloudflare's 521/522/523/525 mean nothing to Fastly, CloudFront, Google
+	// or Akamai, and nothing at all to a reverse proxy of your own. Empty
+	// means the report gives the generic advice instead of inventing codes.
+	OriginErrors string `json:"origin_errors,omitempty"`
 	// Prefixes are the address ranges, in both families.
 	Prefixes []netip.Prefix `json:"-"`
 	// RawPrefixes is how prefixes are written in a user's table file.
@@ -126,6 +132,9 @@ func DefaultProxyTable() *ProxyTable {
 		{
 			Name: "Cloudflare",
 			Note: "An orange cloud in the Cloudflare dashboard means the record is proxied. Grey it out to publish your own address instead.",
+			OriginErrors: "Cloudflare's 521 means the origin refused the connection, 522 means it timed out " +
+				"(almost always the origin's firewall dropping the proxy's addresses), 523 means it was unreachable " +
+				"and 525 means the TLS handshake with the origin failed.",
 			Prefixes: mustPrefixes(
 				"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
 				"141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",

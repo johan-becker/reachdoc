@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/johan-becker/reachdoc/internal/checks"
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -252,5 +253,54 @@ func TestWatchStopsRatherThanRepeatingAPermanentError(t *testing.T) {
 	}
 	if n := strings.Count(out.String(), "no endpoint reported an IPv6 address"); n != 1 {
 		t.Errorf("the error was printed %d times, want once", n)
+	}
+}
+
+// A watch is a log that runs unattended for hours, and the text in it comes
+// from the network: certificate subjects, internationalised names, an external
+// prober's answer. Cutting the line by byte splits a multi-byte rune in half
+// and writes invalid UTF-8 into the scrollback.
+func TestOneLineCutsOnARuneBoundary(t *testing.T) {
+	// Ninety-six runes of three bytes each: the cut lands mid-rune unless it
+	// counts runes.
+	got := oneLine(strings.Repeat("ä", 200))
+
+	if !utf8.ValidString(got) {
+		t.Fatalf("oneLine produced invalid UTF-8: %q", got)
+	}
+	if n := utf8.RuneCountInString(got); n != 96 {
+		t.Errorf("oneLine returned %d runes, want the 96 column limit counted in runes", n)
+	}
+	if !strings.HasSuffix(got, "...") {
+		t.Errorf("a truncated line has to say so: %q", got)
+	}
+
+	// The control characters sanitise replaces are three bytes each too.
+	replaced := oneLine(strings.Repeat("a\x01", 200))
+	if !utf8.ValidString(replaced) {
+		t.Errorf("a sanitised line was cut mid-rune: %q", replaced)
+	}
+}
+
+// The watch baseline reports the same counts as the report's closing line,
+// and it inherited the same conflation of "does not apply" with "an earlier
+// step failed".
+func TestWatchBaselineCountsSkippedApartFromNotRun(t *testing.T) {
+	doc := report.Build(
+		checks.Target{Host: "media.example.com", Port: 8096, Scheme: "tcp"},
+		[]checks.Result{
+			{ID: "a", Status: checks.StatusPass, Summary: "fine"},
+			{ID: "b", Status: checks.StatusWarn, Summary: "odd"},
+			{ID: "c", Status: checks.StatusSkip, Summary: "does not apply"},
+			{ID: "d", Status: checks.StatusSkip, Summary: "does not apply either"},
+		},
+		time.Now(), time.Second)
+
+	got := summaryOf(doc)
+	if got != "4 checks, 1 passed, 1 warning(s), 2 skipped" {
+		t.Errorf("summaryOf = %q, want the skipped steps named as skipped", got)
+	}
+	if strings.Contains(got, "not run") {
+		t.Errorf("nothing was stopped by a failure, so nothing is \"not run\": %q", got)
 	}
 }

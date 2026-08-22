@@ -291,6 +291,10 @@ being diagnosed over plain HTTP; otherwise it passes, and its advice appears und
 verdict when nothing else in the chain is broken — which is precisely when the service's
 own configuration is the last suspect standing.
 
+That cuts both ways: a preset warning never becomes the verdict while anything on the
+network has warned. Step 0 is not a network check, and an opinion about a port number
+must not bury a firewall that could not be read.
+
 `--preset-file FILE` adds your own, and replaces a built-in of the same name:
 
 ```json
@@ -696,11 +700,17 @@ also how a reverse proxy of your own gets recognised:
     {
       "name": "the VPS in Frankfurt",
       "note": "My own front end; the origin firewall only lets it in.",
+      "origin_errors": "nginx logs `upstream timed out` in /var/log/nginx/error.log.",
       "prefixes": ["203.0.113.0/24", "2001:db8:1::/48"]
     }
   ]
 }
 ```
+
+`origin_errors` is optional and says how that front end reports a failure of the origin
+rather than of itself. Cloudflare's 521, 522, 523 and 525 are Cloudflare's; no other
+provider in the table emits them, so a provider that defines nothing here gets generic
+advice instead of another company's status codes.
 
 An unreadable or malformed file is a usage error (exit 3) before any check runs, rather
 than a silently empty table.
