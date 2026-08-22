@@ -92,6 +92,14 @@ func warn(summary string) Result { return Result{Status: StatusWarn, Summary: su
 func fail(summary string) Result { return Result{Status: StatusFail, Summary: summary} }
 func skip(summary string) Result { return Result{Status: StatusSkip, Summary: summary} }
 
+// withStatus sets the outcome on a result that already carries facts, so that
+// a check can gather its evidence first and decide the verdict afterwards.
+func (r Result) withStatus(status Status, summary string) Result {
+	r.Status = status
+	r.Summary = summary
+	return r
+}
+
 func (r Result) withDetail(lines ...string) Result {
 	for _, l := range lines {
 		if l != "" {
@@ -196,6 +204,12 @@ type State struct {
 
 	// Filled in by the default gateway check.
 	Gateways []netprobe.Gateway
+
+	// Filled in by the NAT check.
+	EgressV4 netip.Addr
+	EgressV6 netip.Addr
+	NATv4    NATSituation
+	NATv6    NATSituation
 
 	// Filled in by the public IP check, and memoised because the NAT check
 	// needs the answer before the public IP check reports it.

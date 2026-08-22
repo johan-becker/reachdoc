@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -58,3 +59,7 @@ func lanInterfaces() *fake.Interfaces {
 		fake.Iface("wlan0", false, false, "192.168.1.77/24"),
 	}}
 }
+
+// errNoPublicAddress is what the fake discoverer returns when a test wants a
+// family to be undiscoverable.
+var errNoPublicAddress = errors.New("no endpoint reported an address")
