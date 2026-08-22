@@ -1,0 +1,17 @@
+# Build output
+/reachdoc
+/dist/
+/bin/
+*.exe
+*.test
+
+# Coverage / profiling
+*.out
+coverage.txt
+*.prof
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
