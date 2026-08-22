@@ -724,3 +724,49 @@ func TestSystemFirewallDarwin(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// A Linux host keeps two rulesets, and the IPv6 one is routinely the
+// forgotten half. Reading it as a separate status with its own family is what
+// stops an open IPv4 policy from standing in for a closed IPv6 one.
+func TestSystemFirewallReadsBothIPTablesRulesets(t *testing.T) {
+	cmd := &stubCommander{
+		paths: map[string]string{"iptables": "/usr/sbin/iptables", "ip6tables": "/usr/sbin/ip6tables"},
+		out: map[string][]byte{
+			"iptables -S":  []byte("-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n"),
+			"ip6tables -S": []byte("-P INPUT DROP\n-P FORWARD DROP\n-P OUTPUT ACCEPT\n"),
+		},
+	}
+	fw := &SystemFirewall{GOOS: "linux", Cmd: cmd}
+
+	got, err := fw.Inspect(context.Background(), 8096, "tcp")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d statuses, want one per ruleset: %+v", len(got), got)
+	}
+	if got[0].Tool != "iptables" || got[0].Family != FamilyIPv4 || got[0].PortAllowed != Yes {
+		t.Errorf("iptables status = %+v", got[0])
+	}
+	if got[1].Tool != "ip6tables" || got[1].Family != FamilyIPv6 || got[1].PortAllowed != No {
+		t.Errorf("ip6tables status = %+v", got[1])
+	}
+	if strings.Contains(got[1].Summary, "iptables INPUT") {
+		t.Errorf("the IPv6 summary still names the IPv4 tool: %q", got[1].Summary)
+	}
+	if !strings.Contains(got[1].Summary, "ip6tables") {
+		t.Errorf("the IPv6 summary does not name ip6tables: %q", got[1].Summary)
+	}
+}
+
+// ufw, firewalld, pf and the Windows firewall each hold one ruleset covering
+// both families, and their verdicts have to answer for both.
+func TestFirewallStatusesDefaultToCoveringBothFamilies(t *testing.T) {
+	st := ParseUFW(ufwActiveAllowed, 8096, "tcp")
+	if st.Family != FamilyBoth {
+		t.Errorf("ufw family = %q, want both", st.Family)
+	}
+	if !st.Family.Covers(FamilyIPv4) || !st.Family.Covers(FamilyIPv6) {
+		t.Error("a ufw verdict has to answer for both families")
+	}
+}

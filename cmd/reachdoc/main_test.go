@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +43,11 @@ func fakeEnv(mutate func(*checks.Env)) envFactory {
 				Summary: "ufw is active and allows 8096/tcp from anywhere.",
 			}}},
 			Interfaces: &fake.Interfaces{List: []netprobe.Interface{
-				fake.Iface("lo", true, true, "127.0.0.1/8"),
-				fake.Iface("enp3s0", true, false, "192.168.1.50/24"),
+				fake.IfaceMTU("lo", 65536, true, true, "127.0.0.1/8"),
+				fake.IfaceMTU("enp3s0", 1500, true, false, "192.168.1.50/24"),
+			}},
+			PathMTU: &fake.PathMTU{Reading: netprobe.MTUReading{
+				Interface: "enp3s0", RouteMTU: 1500, Source: "ip route get 192.0.2.1",
 			}},
 			Dialer: &fake.Dialer{Outcomes: map[string]netprobe.DialOutcome{
 				"192.168.1.50:8096": netprobe.OutcomeConnected,
@@ -375,6 +380,7 @@ func TestNewSystemEnvWiresEveryInterface(t *testing.T) {
 		"Interfaces":      env.Interfaces,
 		"Listeners":       env.Listeners,
 		"PortMapper":      env.PortMapper,
+		"PathMTU":         env.PathMTU,
 		"Firewall":        env.Firewall,
 		"Gateways":        env.Gateways,
 		"Egress":          env.Egress,
@@ -515,4 +521,37 @@ func externalProberClient(t *testing.T) *http.Client {
 		t.Fatalf("prober client = %T", prober.Client)
 	}
 	return client
+}
+
+func TestProxyRangesFileExtendsTheBuiltInTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ranges.json")
+	if err := os.WriteFile(path, []byte(`{"providers":[
+	  {"name":"the VPS in Frankfurt","note":"my own front end","prefixes":["198.51.100.0/24"]}
+	]}`), 0o600); err != nil {
+		t.Fatalf("writing the table: %v", err)
+	}
+
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"--proxy-ranges=" + path, "https://media.example.com"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	got, ok := opts.proxyTable.Lookup(netip.MustParseAddr("198.51.100.4"))
+	if !ok || got.Name != "the VPS in Frankfurt" {
+		t.Fatalf("lookup = %+v, %v", got, ok)
+	}
+	if _, ok := opts.proxyTable.Lookup(netip.MustParseAddr("104.21.5.7")); !ok {
+		t.Error("the built-in Cloudflare ranges have to survive the merge")
+	}
+}
+
+func TestProxyRangesFileIsAUsageErrorWhenItCannotBeRead(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--proxy-ranges=/nonexistent/ranges.json", "https://media.example.com"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitUsage {
+		t.Fatalf("exit = %d, want %d", code, report.ExitUsage)
+	}
+	if !strings.Contains(errOut.String(), "--proxy-ranges") {
+		t.Errorf("stderr = %q, want it to name the flag", errOut.String())
+	}
 }

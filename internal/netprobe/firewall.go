@@ -65,7 +65,20 @@ func (s *SystemFirewall) Inspect(ctx context.Context, port int, proto string) ([
 			out = append(out, ParseNFTables(text, port, proto))
 		}
 		if text, ok := run("iptables", "-S"); ok {
-			out = append(out, ParseIPTables(text, port, proto))
+			st := ParseIPTables(text, port, proto)
+			st.Family = FamilyIPv4
+			out = append(out, st)
+		}
+		if text, ok := run("ip6tables", "-S"); ok {
+			// A separate ruleset with its own policy. A host whose IPv4 rules
+			// were written by hand and whose IPv6 rules were never written at
+			// all is the ordinary case, and the two verdicts have to stay
+			// apart or the open family hides the closed one.
+			st := ParseIPTables(text, port, proto)
+			st.Tool = "ip6tables"
+			st.Family = FamilyIPv6
+			st.Summary = strings.ReplaceAll(st.Summary, "iptables", "ip6tables")
+			out = append(out, st)
 		}
 	case "darwin", "freebsd", "openbsd", "netbsd":
 		if info, ok := run("pfctl", "-s", "info"); ok {

@@ -46,6 +46,12 @@ func runLocalFirewall(ctx context.Context, env *Env) Result {
 		facts    = map[string]string{}
 	)
 	for _, st := range statuses {
+		if !st.Family.Covers(netprobe.FamilyIPv4) {
+			// An IPv6-only ruleset says nothing about IPv4, and letting it
+			// stand for both is how one family's answer hides the other's.
+			// The IPv6 firewall step reports those.
+			continue
+		}
 		tools = append(tools, st.Tool)
 		facts[st.Tool] = st.PortAllowed.String()
 		detail = append(detail, fmt.Sprintf("%s: %s", st.Tool, st.Summary))
@@ -67,6 +73,12 @@ func runLocalFirewall(ctx context.Context, env *Env) Result {
 	}
 
 	res := Result{Detail: detail, Facts: map[string]any{"tools": tools, "port_allowed": facts}}
+	if len(tools) == 0 {
+		return res.
+			withStatus(StatusWarn, fmt.Sprintf("Nothing on this host reports on inbound IPv4 TCP port %d.", port)).
+			withDetail("Only IPv6 rulesets could be read. The IPv6 firewall step covers those; this one has nothing to go on.").
+			withFix(osFirewallGuidance(env.GOOS, port)...)
+	}
 	switch {
 	case len(blockers) > 0 && len(allowers) > 0:
 		// Two tools looking at the same kernel state disagree. One of them is
@@ -126,6 +138,11 @@ func firewallFix(tool string, port int) []string {
 		return []string{
 			fmt.Sprintf("sudo iptables -I INPUT -p tcp --dport %d -j ACCEPT", port),
 			"That rule is lost on reboot; persist it with iptables-save or the iptables-persistent package.",
+		}
+	case "ip6tables":
+		return []string{
+			fmt.Sprintf("sudo ip6tables -I INPUT -p tcp --dport %d -j ACCEPT", port),
+			"That rule is lost on reboot; persist it with ip6tables-save or the iptables-persistent package.",
 		}
 	case "pf":
 		return []string{

@@ -66,7 +66,10 @@ type Interface struct {
 	Loopback     bool
 	PointToPoint bool
 	HardwareAddr string
-	Addrs        []netip.Prefix
+	// MTU is the largest packet the link carries, or 0 when the platform did
+	// not report one.
+	MTU   int
+	Addrs []netip.Prefix
 }
 
 // InterfaceLister enumerates the host's network interfaces.
@@ -131,10 +134,32 @@ func (t Tristate) String() string {
 	}
 }
 
+// AddrFamily says which address family a firewall verdict is about. The empty
+// value means both, which is what most tools report: ufw, firewalld, pf and
+// the Windows firewall each hold one ruleset covering IPv4 and IPv6.
+//
+// Where a host keeps two separate rulesets -- iptables and ip6tables -- the
+// two answers can differ, and letting one of them stand for both is how an
+// open IPv4 forward hides a closed IPv6 firewall.
+type AddrFamily string
+
+const (
+	// FamilyBoth means the verdict covers IPv4 and IPv6 alike.
+	FamilyBoth AddrFamily = ""
+	// FamilyIPv4 means the verdict is about IPv4 only.
+	FamilyIPv4 AddrFamily = "ipv4"
+	// FamilyIPv6 means the verdict is about IPv6 only.
+	FamilyIPv6 AddrFamily = "ipv6"
+)
+
+// Covers reports whether a verdict says anything about a family.
+func (f AddrFamily) Covers(want AddrFamily) bool { return f == FamilyBoth || f == want }
+
 // FirewallStatus is what could be learned about one local firewall mechanism.
 type FirewallStatus struct {
-	Tool               string // "ufw", "firewalld", "nftables", "iptables", "pf", "macos-appfirewall", "windows-firewall"
+	Tool               string // "ufw", "firewalld", "nftables", "iptables", "ip6tables", "pf", "macos-appfirewall", "windows-firewall"
 	Present            bool   // the tool exists on this host
+	Family             AddrFamily
 	Active             Tristate
 	DefaultInboundDeny Tristate
 	PortAllowed        Tristate

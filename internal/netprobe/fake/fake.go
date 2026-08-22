@@ -257,6 +257,26 @@ func Iface(name string, up, loopback bool, prefixes ...string) netprobe.Interfac
 	return netprobe.Interface{Name: name, Index: len(name), Up: up, Loopback: loopback, Addrs: pfx}
 }
 
+// IfaceMTU is Iface with an MTU, for the tests that care about packet size.
+func IfaceMTU(name string, mtu int, up, loopback bool, prefixes ...string) netprobe.Interface {
+	ifc := Iface(name, up, loopback, prefixes...)
+	ifc.MTU = mtu
+	return ifc
+}
+
+// PathMTU implements netprobe.PathMTUReader from a fixed reading.
+type PathMTU struct {
+	Reading netprobe.MTUReading
+	Err     error
+
+	Asked []string
+}
+
+func (p *PathMTU) Read(_ context.Context, addr netip.Addr) (netprobe.MTUReading, error) {
+	p.Asked = append(p.Asked, addr.String())
+	return p.Reading, p.Err
+}
+
 // Listeners implements netprobe.ListenerLister from a fixed list.
 type Listeners struct {
 	List []netprobe.Listener
