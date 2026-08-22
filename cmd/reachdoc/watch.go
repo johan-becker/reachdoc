@@ -168,8 +168,13 @@ func summaryOf(doc report.Document) string {
 	if s.Fail > 0 {
 		parts = append(parts, fmt.Sprintf("%d failed", s.Fail))
 	}
-	if s.NotRun() > 0 {
-		parts = append(parts, fmt.Sprintf("%d not run", s.NotRun()))
+	// The same distinction the report's closing line makes: a step that does
+	// not apply is skipped, a step an earlier failure stopped is not run.
+	if s.Skip > 0 {
+		parts = append(parts, fmt.Sprintf("%d skipped", s.Skip))
+	}
+	if s.Blocked > 0 {
+		parts = append(parts, fmt.Sprintf("%d not run", s.Blocked))
 	}
 	return strings.Join(parts, ", ")
 }

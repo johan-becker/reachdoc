@@ -281,3 +281,26 @@ func TestOneLineCutsOnARuneBoundary(t *testing.T) {
 		t.Errorf("a sanitised line was cut mid-rune: %q", replaced)
 	}
 }
+
+// The watch baseline reports the same counts as the report's closing line,
+// and it inherited the same conflation of "does not apply" with "an earlier
+// step failed".
+func TestWatchBaselineCountsSkippedApartFromNotRun(t *testing.T) {
+	doc := report.Build(
+		checks.Target{Host: "media.example.com", Port: 8096, Scheme: "tcp"},
+		[]checks.Result{
+			{ID: "a", Status: checks.StatusPass, Summary: "fine"},
+			{ID: "b", Status: checks.StatusWarn, Summary: "odd"},
+			{ID: "c", Status: checks.StatusSkip, Summary: "does not apply"},
+			{ID: "d", Status: checks.StatusSkip, Summary: "does not apply either"},
+		},
+		time.Now(), time.Second)
+
+	got := summaryOf(doc)
+	if got != "4 checks, 1 passed, 1 warning(s), 2 skipped" {
+		t.Errorf("summaryOf = %q, want the skipped steps named as skipped", got)
+	}
+	if strings.Contains(got, "not run") {
+		t.Errorf("nothing was stopped by a failure, so nothing is \"not run\": %q", got)
+	}
+}

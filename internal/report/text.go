@@ -246,8 +246,16 @@ func summaryLine(s Summary, exitCode int) string {
 	if s.Fail > 0 {
 		parts = append(parts, fmt.Sprintf("%d failed", s.Fail))
 	}
-	if s.NotRun() > 0 {
-		parts = append(parts, fmt.Sprintf("%d not run", s.NotRun()))
+	// Skipped and not run are two different things, and the legend two
+	// paragraphs above this line in the README says so: "-" is a step that
+	// does not apply, "." is one an earlier failure stopped. Adding them
+	// together made a healthy run end with a number that reads as five steps
+	// cut short by a failure that never happened.
+	if s.Skip > 0 {
+		parts = append(parts, fmt.Sprintf("%d skipped", s.Skip))
+	}
+	if s.Blocked > 0 {
+		parts = append(parts, fmt.Sprintf("%d not run", s.Blocked))
 	}
 	return strings.Join(parts, ", ") + fmt.Sprintf("  (exit %d)", exitCode)
 }
