@@ -700,11 +700,17 @@ also how a reverse proxy of your own gets recognised:
     {
       "name": "the VPS in Frankfurt",
       "note": "My own front end; the origin firewall only lets it in.",
+      "origin_errors": "nginx logs `upstream timed out` in /var/log/nginx/error.log.",
       "prefixes": ["203.0.113.0/24", "2001:db8:1::/48"]
     }
   ]
 }
 ```
+
+`origin_errors` is optional and says how that front end reports a failure of the origin
+rather than of itself. Cloudflare's 521, 522, 523 and 525 are Cloudflare's; no other
+provider in the table emits them, so a provider that defines nothing here gets generic
+advice instead of another company's status codes.
 
 An unreadable or malformed file is a usage error (exit 3) before any check runs, rather
 than a silently empty table.
