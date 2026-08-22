@@ -1,31 +1,88 @@
-# reachdoc
+![reachdoc banner](docs/assets/banner.svg)
 
+[![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/dl/)
 [![CI](https://github.com/johan-becker/reachdoc/actions/workflows/ci.yml/badge.svg)](https://github.com/johan-becker/reachdoc/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/johan-becker/reachdoc.svg)](https://pkg.go.dev/github.com/johan-becker/reachdoc)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Dependencies](https://img.shields.io/badge/dependencies-none-2ea043?style=flat)](go.mod)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat)](LICENSE)
 
-**"Why can't anyone reach my self-hosted service?"**
+reachdoc is a command-line diagnostic for one question: **why can't anyone reach my
+self-hosted service?** It walks the twelve steps a packet takes from the process on
+this machine out to the public internet and back in through DNS, TLS and HTTP, stops
+at the first step that is actually broken, and prints one verdict with the command
+that fixes it.
 
-reachdoc walks the entire path from your process to the public internet, in order,
-and names the **first** thing that is actually broken — plus what to do about it.
+I wrote it after spending an evening on a port forward that could never have worked,
+because the line had quietly been moved behind carrier-grade NAT. It is a single Go
+binary that depends on nothing but the standard library.
 
-Self-hosters lose evenings to this. The service is bound to `127.0.0.1` instead of
-`0.0.0.0`. A firewall rule. A router with no port forward. DNS pointing at an address
-the line gave up three weeks ago. An expired certificate. Or — increasingly — the ISP
-quietly moved the line behind carrier-grade NAT, and no port forward will ever work
-again, however many evenings go into trying.
+## 1. The problem
 
-reachdoc finds it in one command.
+A friend says your Jellyfin does not load. You check, and it works — from your laptop,
+on your own network. Now you have a list of suspects and no order to work through them
+in: the bind address, the host firewall, the router's port forward, the DNS record, the
+certificate, the ISP. Each tool you reach for answers one narrow question. `ss -tlnp`
+sees the socket but not the router. `curl` from the LAN sees the router but not the
+carrier. `dig` sees the record but not whether it is stale. A public port checker sees
+a closed port and cannot say which of the six layers closed it.
+
+The order matters, because these failures cascade. A service bound to `127.0.0.1` fails
+every later check too, and a screen full of red hides the one line that mattered.
+reachdoc walks the path in packet order, stops at the first real breakage, marks
+everything after it as *not run*, and names the cause once:
 
 ```
-$ reachdoc http://media.example.com:8096
+MOST LIKELY CAUSE
+  Local listener
+  Port 8096 is bound to loopback only, so nothing outside this machine can reach it.
+```
+
+The most common causes it was built to name, in the order they occur: a loopback-only
+bind, a host firewall that never got a rule, a missing port forward, carrier-grade NAT,
+a stale DNS record, an expired certificate, and an AAAA record pointing into an IPv6
+network that has no route.
+
+## 2. Install
+
+From a clone, which is the whole build:
+
+```sh
+git clone https://github.com/johan-becker/reachdoc
+cd reachdoc
+go build ./cmd/reachdoc
+```
+
+Or straight into `GOBIN`:
+
+```sh
+go install github.com/johan-becker/reachdoc/cmd/reachdoc@latest
+```
+
+Go 1.23 or newer, and nothing else. `go.mod` has no `require` block, there is no
+`go.sum` and no vendor directory; the whole program is the standard library and the
+code in this repository. Every push cross-compiles the tree for Linux, macOS, Windows,
+FreeBSD, OpenBSD and NetBSD across `amd64`, `arm64` and `arm`, and runs the tests on
+Linux, macOS and Windows.
+
+**Run it on the machine that serves the service.** reachdoc reads local sockets, the
+local firewall and the local routing table, so step 1 fails immediately if the target
+is served somewhere else. That is deliberate: pointed at a host it is not running on,
+its answers would be guesses.
+
+## 3. A real run
+
+A service is up, the port is right, and nobody outside can reach it. This is the
+transcript of `reachdoc` against a `python3 -m http.server 8096 --bind 127.0.0.1`,
+verbatim:
+
+```console
+$ reachdoc http://127.0.0.1:8096
 
 reachdoc 0.1.0  https://github.com/johan-becker/reachdoc
-Diagnosing http://media.example.com:8096/
+Diagnosing http://127.0.0.1:8096/
 
  x  Local listener              Port 8096 is bound to loopback only, so nothing outside this
                                 machine can reach it.
-        Found: 127.0.0.1:8096 (jellyfin, pid 4242)
+        Found: 127.0.0.1:8096 (Python, pid 25146)
         A socket bound to 127.0.0.1 or ::1 accepts connections from this machine and from
         nothing else: not from another machine on your LAN, and not from the internet.
         This is the most common self-hosting mistake by a wide margin. No port forward, firewall
@@ -42,7 +99,15 @@ Diagnosing http://media.example.com:8096/
              outside world actually connects to.
  .  Local firewall              Not run: an earlier step already failed (Local listener).
  .  Host interfaces             Not run: an earlier step already failed (Local listener).
-    ... nine more steps, all blocked by the same cause ...
+ .  LAN reachability            Not run: an earlier step already failed (Local listener).
+ .  Default gateway             Not run: an earlier step already failed (Local listener).
+ .  NAT and CGNAT               Not run: an earlier step already failed (Local listener).
+ .  Public IP                   Not run: an earlier step already failed (Local listener).
+ .  External port reachability  Not run: an earlier step already failed (Local listener).
+ .  DNS                         Not run: an earlier step already failed (Local listener).
+ .  TLS certificate             Not run: an earlier step already failed (Local listener).
+ .  HTTP response               Not run: an earlier step already failed (Local listener).
+ .  IPv6 and dual stack         Not run: an earlier step already failed (Local listener).
 
 ------------------------------------------------------------------------------------------------
 MOST LIKELY CAUSE
@@ -50,203 +115,105 @@ MOST LIKELY CAUSE
   Port 8096 is bound to loopback only, so nothing outside this machine can reach it.
 
   What to do
-    1. Change the service's listen address from 127.0.0.1 to 0.0.0.0 ...
+    1. Change the service's listen address from 127.0.0.1 to 0.0.0.0 (all IPv4 interfaces) or ::
+       (all interfaces), then restart it. The setting is usually called bind, bind_address,
+       listen, listen_address, host or HTTP_HOST.
+    2. Docker publishes to loopback when the host address is given explicitly: -p
+       127.0.0.1:8096:8096 only listens locally. Use -p 8096:8096 instead.
+    3. If binding to loopback is deliberate (the usual reason is that a reverse proxy sits in
+       front), point reachdoc at the reverse proxy's port instead: that is the port the outside
+       world actually connects to.
 
 12 checks, 1 failed, 11 not run  (exit 1)
 ```
 
-The first failure stops the chain. Once the service is bound to loopback, every later
-step would fail too, and a screen full of cascading failures hides the one that matters.
+Nothing after step 1 ran, because nothing after step 1 could have told the truth. Pass
+`--continue` to run the whole chain anyway; the verdict still names the first failure.
 
-## No dependencies
+Glyphs are `+` pass, `!` warn, `x` fail, `-` skipped (the step does not apply) and `.`
+not run (an earlier step failed). Passing steps print their summary only; `--verbose`
+prints their supporting detail as well.
 
-reachdoc is **Go standard library only**. No third-party modules, no vendored tree,
-nothing to audit but the code in this repository — including its own DNS client, which
-exists because the standard resolver cannot report a TTL or show a CNAME chain, and
-both of those are diagnoses.
+## 4. Carrier-grade NAT, the check this exists for
 
+If your ISP has put your line behind carrier-grade NAT, the router's WAN address is in
+`100.64.0.0/10` (RFC 6598), your public IPv4 address is shared with hundreds of other
+customers, and **no port forward on your side can ever work**. Every hour spent on
+UPnP, a different router or a firewall rule is wasted. Most guides never mention it,
+and the router's own status page states it without comment.
+
+reachdoc detects it from three angles: the WAN address you pass it, this host's own
+egress address, and the address a public endpoint echoes back. Step 6 of a run where
+the WAN address was read off the router's status page and handed over with `--wan-ip`:
+
+```console
+ x  NAT and CGNAT               This line is behind carrier-grade NAT, so no port forward can
+                                ever make it reachable over IPv4.
+        This host's IPv4 source address towards the internet: 192.168.1.25
+        The IPv4 address the internet sees: 203.0.113.10 (reported by --public-ip)
+        The router's WAN address, as given by --wan-ip: 100.72.4.9
+        The router's WAN address 100.72.4.9 is inside 100.64.0.0/10, the range reserved for
+        carrier-grade NAT (RFC 6598).
+        An address in 100.64.0.0/10 belongs to the ISP's own internal network, not to you. Your
+        line shares one public IPv4 address with many other customers, and the ISP's equipment
+        decides where inbound packets go.
+        Nothing on your side changes this: not a port forward, not UPnP or NAT-PMP, not a
+        different router, not disabling the firewall. Inbound IPv4 connections are dropped
+        before they ever reach your line.
+        The tell-tale sign is a router whose WAN address looks private but is not one of the
+        familiar 192.168/10./172.16 ranges.
+        fix
+          1. Ask the ISP to move you off CGNAT and give you a public IPv4 address. Many will do
+             it for free on request; some charge a small monthly fee. The words that work are
+             "please give me a public IPv4 address, not CGNAT".
+          2. Or reach the service over IPv6, which has no carrier NAT at all: publish an AAAA
+             record and allow the port inbound in the router's IPv6 firewall. IPv6 has no port
+             forwarding, only a firewall rule.
+          3. Or use a relay, where the connection is made outbound from your side and met in the
+             middle: a wireguard tunnel to a cheap VPS you control, Tailscale/headscale with
+             Funnel, or Cloudflare Tunnel.
+          4. Do not spend another evening on port forwarding, UPnP, or a new router. None of
+             them can change what the carrier does.
 ```
-$ cat go.mod
-module github.com/johan-becker/reachdoc
 
-go 1.23
-```
+That excerpt comes from
+`reachdoc --wan-ip 100.72.4.9 --public-ip 203.0.113.10 --compare-resolver=off http://192.168.1.25:8096`
+on a line that is *not* behind CGNAT: `--wan-ip` supplies the number a CGNAT router
+would show, and `--public-ip` pins the echoed address so this README does not contain
+my own. On a line that really is behind CGNAT, neither flag is needed — the same
+verdict comes out of the discovered addresses, and `--wan-ip` only distinguishes
+carrier-grade NAT from an ordinary double NAT.
 
-## Install
+The classifier behind it is table-tested across the whole address space in both
+families, including `::ffff:100.64.0.0` style IPv4-in-IPv6 forms and both edges of
+RFC 6598. When IPv6 works end to end, CGNAT is reported as a warning rather than a
+failure, because IPv6 is the way out of it.
 
-```sh
-go install github.com/johan-becker/reachdoc/cmd/reachdoc@latest
-```
-
-Or from a clone:
-
-```sh
-git clone https://github.com/johan-becker/reachdoc
-cd reachdoc
-go build ./cmd/reachdoc
-```
-
-Requires Go 1.23 or newer. Runs on Linux, macOS, Windows and the BSDs.
-
-Run it **on the machine that serves the service**. reachdoc inspects local sockets,
-the local firewall and the local routing table; pointed at somebody else's host it
-skips those steps and checks only what can be seen from outside.
-
-## Usage
-
-```sh
-reachdoc media.example.com:8096          # a host and a port
-reachdoc https://media.example.com       # a URL: adds the TLS and HTTP steps
-reachdoc --port 22 192.168.1.50          # an address and an explicit port
-reachdoc --json https://example.com      # machine-readable, stable schema
-```
-
-A bare name with no port is treated as `https://name:443`. Ports 80 and 8080 imply
-HTTP, 443 and 8443 imply HTTPS; anything else is checked as plain TCP, with the TLS
-and HTTP steps skipped. Pass a URL to be explicit.
-
-## The chain
-
-Twelve steps, in the order a packet travels:
+## 5. The twelve checks
 
 | # | Step | What it establishes |
 |---|------|---------------------|
-| 1 | **Local listener** | Is anything listening on the port, and on *which* interface? Distinguishes `127.0.0.1`/`::1` from `0.0.0.0`/`::` from one specific address. |
-| 2 | **Local firewall** | Reads ufw, firewalld, nftables, iptables, pf, the macOS application firewall or Windows Firewall, and turns each into the exact command that opens the port. |
-| 3 | **Host interfaces** | Enumerates addresses and classifies them: RFC 1918, link-local, loopback, CGNAT, public. |
-| 4 | **LAN reachability** | Connects to the service on the host's own LAN address. A refusal and a timeout mean different things and get different answers. |
-| 5 | **Default gateway** | Finds the default route and checks the router answers. |
-| 6 | **NAT and CGNAT** | Compares this host's egress address with the address the internet sees. Flags `100.64.0.0/10` (RFC 6598) explicitly and detects double NAT where the WAN side is itself RFC 1918. |
-| 7 | **Public IP** | What the internet sees, over IPv4 and IPv6. |
-| 8 | **External port** | *(opt-in)* Asks a prober you name to connect from outside. |
-| 9 | **DNS** | Resolves A and AAAA, compares them against the discovered public addresses, reports the TTL, follows the CNAME chain, and spots stale records and split-horizon setups. |
-| 10 | **TLS certificate** | Validates the chain, checks the name, reports days to expiry, and separates expired from wrong-name from self-signed from *missing intermediate*. |
-| 11 | **HTTP response** | Makes the request a visitor makes, follows and reports the whole redirect chain, and detects the "redirects to HTTPS but TLS is broken" loop. |
-| 12 | **IPv6 and dual stack** | AAAA published but no IPv6 route, IPv6-only reachability, and IPv6 as the way out of carrier-grade NAT. |
+| 1 | Local listener | Whether anything is listening on the port, and on *which* address. Separates `127.0.0.1`/`::1` from `0.0.0.0`/`::` from one specific address, and names the process. Reads `/proc/net/tcp` on Linux, `lsof` or `netstat` elsewhere. |
+| 2 | Local firewall | Reads ufw, firewalld, nftables, iptables, pf, the macOS application firewall or Windows `advfirewall`, and turns what it finds into the exact command that opens the port. Warns rather than fails when it cannot be sure. |
+| 3 | Host interfaces | Enumerates every address and classifies it: loopback, link-local, RFC 1918 / RFC 4193 private, CGNAT, documentation, 6to4, Teredo, NAT64, public. |
+| 4 | LAN reachability | Connects to the service on the host's own LAN address. A refusal (no socket) and a timeout (something dropping packets) are different diagnoses and get different fixes. |
+| 5 | Default gateway | Finds the default route and checks the router answers. |
+| 6 | NAT and CGNAT | Compares this host's egress address, the router's WAN address and the address the internet sees, and reports direct, single NAT, double NAT or carrier-grade NAT. |
+| 7 | Public IP | What the internet sees for this line, over IPv4 and IPv6. |
+| 8 | External port reachability | *Opt-in.* Asks a prober you name to connect to the port from outside. |
+| 9 | DNS | Resolves A and AAAA, compares them with the discovered public addresses, follows the CNAME chain, reports TTLs, and spots stale records and split-horizon answers. |
+| 10 | TLS certificate | Completes the handshake, verifies the chain and the name, reports days to expiry (a warning at 21 days or fewer) and the negotiated version. |
+| 11 | HTTP response | Makes the request a visitor makes, follows and reports the whole redirect chain, reads HSTS, and catches the "redirects to HTTPS but TLS is broken" loop. |
+| 12 | IPv6 and dual stack | AAAA published with no IPv6 route, IPv6-only reachability, and whether IPv6 offers a way past a carrier NAT. |
 
-### Carrier-grade NAT
+Steps 10 and 11 are skipped for a plain TCP target, step 9 for an address literal, and
+step 8 unless `--external` is given. A skipped step says so and never counts as a pass.
 
-This is the check the tool was written for. If your router's WAN address starts with
-`100.64.` through `100.127.`, your line shares one public IPv4 address with many other
-customers and inbound connections are dropped by the ISP before they reach you. No port
-forward, UPnP mapping, NAT-PMP request, firewall change or new router can alter that.
+## 6. How it works
 
-reachdoc says so plainly and names the three things that do work: ask the ISP for a
-public IPv4 address, publish an AAAA record and open the port in the router's IPv6
-firewall, or use a relay (a WireGuard tunnel to a VPS you control, Tailscale Funnel,
-Cloudflare Tunnel).
+### The chain
 
-The one number reachdoc cannot read for itself is the router's WAN address. Read it off
-the router's status page and pass it:
-
-```sh
-reachdoc --wan-ip 100.72.4.9 https://media.example.com
-```
-
-Without it, reachdoc still detects CGNAT when this host itself holds a `100.64/10`
-address or when the echoed public address is in that range — it simply cannot tell an
-ordinary NAT from a double NAT.
-
-## Exit codes
-
-| Code | Meaning |
-|------|---------|
-| `0` | Nothing reachdoc can check is wrong |
-| `1` | A check failed |
-| `2` | Warnings only |
-| `3` | reachdoc was invoked wrongly and nothing ran |
-
-## JSON
-
-`--json` writes one document with a stable schema, versioned by `schema_version`.
-Fields are added, never removed or repurposed, without incrementing it.
-
-```json
-{
-  "tool": "reachdoc",
-  "version": "0.1.0",
-  "schema_version": 1,
-  "started_at": "2026-03-14T12:00:00Z",
-  "duration_ms": 412,
-  "target": { "raw": "http://media.example.com:8096", "scheme": "http", "host": "media.example.com", "port": 8096, "path": "/" },
-  "results": [
-    {
-      "id": "local_listener",
-      "title": "Local listener",
-      "status": "pass",
-      "summary": "Port 8096 is listening on all interfaces.",
-      "detail": ["Found: 0.0.0.0:8096 (jellyfin, pid 4242)"],
-      "facts": { "bind_scope": "wildcard", "port": 8096, "source": "/proc/net/tcp" },
-      "duration_ms": 1
-    }
-  ],
-  "verdict": { "status": "pass", "cause": "Everything reachdoc can check from here is working. ..." },
-  "summary": { "total": 12, "pass": 9, "warn": 0, "fail": 0, "skip": 3, "blocked": 0 },
-  "exit_code": 0
-}
-```
-
-`status` is one of `pass`, `warn`, `fail`, `skip`, `blocked`. `facts` is documented per
-check and is the part to script against; `summary` and `detail` are prose and may be
-reworded.
-
-## What leaves your machine
-
-reachdoc is a network tool, so it is explicit about this.
-
-| | Sends what, where | Off with |
-|---|---|---|
-| **Public address discovery** *(on by default)* | An HTTPS GET to `api.ipify.org`, `icanhazip.com` or `ifconfig.co`, which answer with the address they see. Nothing about your service is sent. | `--public-ip=ADDR` |
-| **Second-opinion DNS** *(on by default)* | One DNS query for your target's name to `1.1.1.1:53`, to spot split-horizon setups. | `--compare-resolver=off` |
-| **External port probe** *(off by default)* | Your public address and the port number, to the prober **you** name. | omit `--external` |
-
-Everything else happens between this host and its own network.
-
-### Writing an external prober
-
-There is no default prober, on purpose: reachdoc will not choose a third party to tell
-about your open port. Point `--external-prober` at any HTTP endpoint that follows this
-contract:
-
-> An external prober endpoint receives GET requests with `host` and `port` (as query
-> parameters, or substituted for `{host}` and `{port}` in the URL) and answers either
-> JSON `{"open": true, "detail": "..."}` or one plain-text word: `open` or `closed`.
-
-That is small enough to be a few lines on a VPS you already own:
-
-```sh
-reachdoc --external --external-prober 'https://probe.example.net/check' https://media.example.com
-reachdoc --external --external-prober 'https://probe.example.net/{host}/{port}' https://media.example.com
-```
-
-Both forms work; test yours with `curl` before pointing reachdoc at it.
-
-## Flags
-
-```
-  -port port                TCP port to diagnose, overriding any port in TARGET
-  -timeout budget           budget for each individual network operation (default 5s)
-  -json                     write the report as JSON with a stable schema
-  -verbose                  show the supporting detail of checks that passed too
-  -continue                 run every check instead of stopping at the first failure
-  -external                 ask an external prober to connect from outside
-  -external-prober URL      the prober to ask
-  -resolver server          resolve through this DNS server instead of the system resolver
-  -compare-resolver server  DNS server for a second opinion (default "1.1.1.1:53"; "off" disables)
-  -wan-ip address           the WAN address from your router's status page
-  -public-ip address        your public address(es), comma separated, instead of discovering them
-  -color auto               colourise the report: auto, always or never
-  -version                  print the version and exit
-```
-
-`NO_COLOR` is honoured and overrides `--color`.
-
-## Design
-
-Everything reachdoc touches outside its own process goes through a narrow interface —
-`Resolver`, `Dialer`, `HTTPDoer`, `InterfaceLister`, `ListenerLister`, `FirewallInspector`,
-`GatewayFinder`, `EgressAddrer`, `PublicIPDiscoverer`, `TLSProber`, `ExternalProber`,
-`Commander`. Every check is a value with one method:
+Each check is a value with one method, and the runner is a loop over an ordered slice:
 
 ```go
 type Check interface {
@@ -256,36 +223,291 @@ type Check interface {
 }
 ```
 
-`Env` holds only those interfaces. Production wires the implementations in
-`internal/netprobe`; every test wires the fakes in `internal/netprobe/fake`. The result
-is that **no test touches the network, DNS, the routing table or a firewall** — not by
-convention but by construction. `go test ./...` passes with the cable unplugged.
+A `Result` carries a status, a one-line summary, detail lines, a numbered fix, an
+error and a `Facts` map that becomes the JSON. The runner stops at the first
+`StatusFail` and marks every remaining check `blocked_by` that check's id, unless
+`--continue` is set. Checks hand findings to later checks through a small shared
+`State` — the resolved addresses, the discovered public addresses, the NAT situation —
+so step 12 can ask what step 9 saw without repeating the query.
+
+### Everything external is an interface
+
+`Env` holds the target, the clock, a handful of options, the shared `State` — and
+otherwise nothing but interfaces: `Resolver` (twice: the primary and the
+second-opinion one), `Dialer`, `HTTPDoer`, `InterfaceLister`, `ListenerLister`,
+`FirewallInspector`, `GatewayFinder`, `EgressAddrer`, `PublicIPDiscoverer`,
+`TLSProber` and `ExternalProber`. One more, `Commander`, sits a layer below: every
+system implementation that shells out to `lsof`, `nft` or `route` does it through
+that. `cmd/reachdoc` builds one `Env` through a factory that wires the real
+implementations from `internal/netprobe`; every test builds one that wires
+`internal/netprobe/fake`. **No test opens a socket, resolves a name, reads the routing
+table or runs a firewall command** — not by convention but because there is no path
+from a check to the operating system that does not go through that struct.
 
 Where a real protocol is needed, the tests build it rather than mock it away: the DNS
-codec is exercised against hand-built wire bytes including compression pointers, the TLS
-prober completes a real handshake over an in-memory pipe, and the certificate tests issue
-real certificates against the suite's fixed clock so no fixture can expire.
+codec is exercised against hand-built wire bytes including compression pointers, the
+TLS prober completes a real handshake over `net.Pipe`, and the certificate tests issue
+certificates at run time against the suite's fixed clock, so no fixture can expire.
 
-```
-cmd/reachdoc      the command: flags, wiring, exit codes
-internal/checks   the twelve checks, the chain and the runner
-internal/netprobe interfaces, real implementations, address and NAT classifiers
-internal/report   the human report, the verdict and the JSON document
+### A DNS client, because the resolver hides the diagnosis
+
+`net.Resolver` answers with addresses. A stale-record diagnosis needs the TTL, and a
+misdirected name needs the CNAME chain, and the standard resolver reports neither. So
+`internal/netprobe` speaks DNS itself: `dns.go` is a query and reply codec with
+compression-pointer support, and `resolver.go` is the client — UDP with a TCP retry
+when the reply comes back truncated, transaction-id checking, and CNAME following
+bounded against pointer loops and chains longer than eight links. Given `--resolver`, step 9 prints what it
+actually read off the wire:
+
+```console
+        www.microsoft.com is an alias for www.microsoft.com-c-3.edgekey.net (TTL 1 hour(s))
+        www.microsoft.com-c-3.edgekey.net is an alias for e13678.dscb.akamaiedge.net (TTL 15
+        minute(s))
+        A: 2.18.69.217 (TTL 20 second(s))
+        AAAA: 2a02:26f0:11a:49f::356e and 2a02:26f0:11a:4b7::356e (TTL 20 second(s))
 ```
 
-## Verification
+Without `--resolver` the system resolver is used, and the report says plainly that no
+TTL is available and how to get one.
+
+### A TLS prober that separates the certificate failures
+
+"Certificate error" is not a diagnosis. The prober completes the handshake with
+verification turned off, keeps the presented chain, and then verifies it itself, which
+is what lets the check tell expired from not-yet-valid from wrong-name from
+self-signed from an untrusted issuer from a chain that stops at the leaf — six
+outcomes with six different fixes. Against a local service holding a certificate made
+by `openssl req -x509`:
+
+```console
+ x  TLS certificate             The certificate is self-signed, so no browser will trust it.
+        Presented by media.example.com, issued by media.example.com
+        Valid from 2026-08-22T12:58:47Z to 2027-08-22T12:58:47Z
+        Names on the certificate: media.example.com and 192.168.1.25
+        Negotiated TLS 1.3 with TLS_AES_256_GCM_SHA384
+        A self-signed certificate encrypts the connection but proves nothing, and every client
+        shows a full-page warning before letting anyone past it.
+        This is what a service ships with by default, and what a reverse proxy serves when it
+        has no certificate configured for this name.
+        error: x509: certificate signed by unknown authority
+```
+
+### Layout
+
+| Path | Contents |
+| --- | --- |
+| `cmd/reachdoc` | Flags, wiring, exit codes. The only place that constructs real implementations. |
+| `internal/checks` | The twelve checks, the ordered chain, the short-circuiting runner, the target parser, the NAT classifier's decision table. |
+| `internal/netprobe` | The interfaces, their system implementations (`/proc/net/tcp`, `lsof`, `netstat`, `route`, ufw, firewalld, nft, iptables, pfctl, netsh), the DNS wire client, the TLS prober and the address classifier. |
+| `internal/netprobe/fake` | The fakes every test wires. |
+| `internal/report` | The human report, the verdict, and the versioned JSON document. |
+
+## 7. Reference
+
+### Target
+
+```sh
+reachdoc media.example.com:8096          # host and port
+reachdoc https://media.example.com       # a URL: adds the TLS and HTTP steps
+reachdoc --port 22 192.168.1.50          # an address and an explicit port
+```
+
+A bare name with no port means `https://name:443`. Ports 80 and 8080 imply HTTP, 443
+and 8443 imply HTTPS; any other port is checked as plain TCP with the TLS and HTTP
+steps skipped. Pass a URL to be explicit.
+
+### Flags
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--port PORT` | from the target | TCP port to diagnose, overriding any port in the target |
+| `--timeout BUDGET` | `5s` | budget for each individual network operation |
+| `--json` | off | write the report as JSON with a stable schema |
+| `--verbose` | off | show the supporting detail of checks that passed too |
+| `--continue` | off | run every check instead of stopping at the first failure |
+| `--external` | off | ask an external prober to connect from outside; needs `--external-prober` |
+| `--external-prober URL` | none | the prober to ask |
+| `--resolver SERVER` | system | resolve through this DNS server (`host[:port]`) and report TTLs |
+| `--compare-resolver SERVER` | `1.1.1.1:53` | second opinion, to spot split horizon; `off` disables it |
+| `--wan-ip ADDRESS` | none | the WAN address from the router's status page |
+| `--public-ip ADDRESS` | discovered | your public address(es), comma separated, instead of discovering them |
+| `--color MODE` | `auto` | `auto`, `always` or `never`; `NO_COLOR` overrides it |
+| `--version` | | print the version and exit |
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | nothing reachdoc can check is wrong |
+| `1` | a check failed |
+| `2` | warnings only |
+| `3` | reachdoc was invoked wrongly and nothing ran |
+
+### JSON
+
+`--json` writes one document whose shape is fixed by `schema_version`. Fields are
+added, never removed or repurposed, without incrementing it. Every result carries the
+same five keys plus a per-check `facts` object, which is the part worth scripting
+against; `summary` and `detail` are prose and may be reworded between releases.
+
+```console
+$ reachdoc --json ... | jq -r '.results[] | "\(.status)\t\(.id)"'
+pass	local_listener
+warn	local_firewall
+pass	host_interfaces
+pass	lan_reachability
+pass	default_gateway
+fail	nat
+blocked	public_ip
+blocked	external_port
+blocked	dns
+blocked	tls
+blocked	http
+blocked	dual_stack
+```
+
+```console
+$ reachdoc --json ... | jq '{tool, version, schema_version, target, summary, exit_code}'
+{
+  "tool": "reachdoc",
+  "version": "0.1.0",
+  "schema_version": 1,
+  "target": {
+    "raw": "http://192.168.1.25:8096",
+    "scheme": "http",
+    "host": "192.168.1.25",
+    "port": 8096,
+    "path": "/"
+  },
+  "summary": {
+    "total": 12,
+    "pass": 4,
+    "warn": 1,
+    "fail": 1,
+    "skip": 0,
+    "blocked": 6
+  },
+  "exit_code": 1
+}
+```
+
+```console
+$ reachdoc --json ... | jq '.results[5].facts'
+{
+  "ipv4": {
+    "egress": "192.168.1.25",
+    "egress_class": "private",
+    "public": "203.0.113.10",
+    "public_class": "documentation",
+    "situation": "cgnat",
+    "wan": "100.72.4.9",
+    "wan_class": "cgnat"
+  },
+  "ipv6": {
+    "situation": "unknown"
+  }
+}
+```
+
+`status` is one of `pass`, `warn`, `fail`, `skip`, `blocked`. A blocked result also
+carries `blocked_by` with the id of the check that stopped the chain.
+
+## 8. What leaves your machine
+
+reachdoc is a network tool pointed at your own infrastructure, so it is explicit about
+every packet it sends anywhere but your own network.
+
+| | What is sent, and where | Turn it off with |
+|---|---|---|
+| Public address discovery *(on by default)* | An HTTPS GET to `api.ipify.org`, `icanhazip.com` or `ifconfig.co`, which answer with the address they see. Nothing about your service is sent. | `--public-ip ADDRESS` |
+| Second-opinion DNS *(on by default)* | One DNS query for your target's name to `1.1.1.1:53`, to compare with the system resolver's answer. | `--compare-resolver=off` |
+| External port probe *(off by default)* | Your public address and the port number, to the prober **you** name. | omit `--external` |
+
+Everything else happens between this host and its own network. reachdoc never changes
+anything: no firewall rules, no UPnP or NAT-PMP mappings, no configuration files. Every
+system command it runs is a read-only status query.
+
+There is no default external prober, on purpose: reachdoc will not pick a third party
+to tell about your open port. `--external-prober` takes any HTTP endpoint that follows
+this contract, which is a few lines on a VPS you already own:
+
+> An external prober endpoint receives GET requests with `host` and `port` (as query
+> parameters, or substituted for `{host}` and `{port}` in the URL) and answers either
+> JSON `{"open": true, "detail": "..."}` or one plain-text word: `open` or `closed`.
+
+```sh
+reachdoc --external --external-prober 'https://probe.example.net/check' https://media.example.com
+reachdoc --external --external-prober 'https://probe.example.net/{host}/{port}' https://media.example.com
+```
+
+Both forms work; `--external` without `--external-prober` is a usage error rather than
+a silently chosen default.
+
+## 9. Accuracy and limits
+
+- **It must run on the host that serves the service.** Step 1 looks for a listening
+  socket on this machine; pointed anywhere else it fails immediately and the chain
+  stops. `--continue` runs the rest, but treat the local steps as meaningless then.
+- **TCP only.** A UDP service (WireGuard, DNS, game servers) is out of scope; nothing
+  in the chain probes UDP.
+- **Firewall inspection degrades to a warning.** `pfctl`, `iptables` and `nft` need
+  root to list rules, and the transcripts above show what an unprivileged run looks
+  like: `pf: pf state could not be determined`, plus the command to check by hand.
+  reachdoc warns; it never guesses that a firewall is open.
+- **`--wan-ip` is the only way to tell double NAT from carrier-grade NAT.** reachdoc
+  cannot log in to your router. Without it, CGNAT is still detected whenever this host
+  or the echoed public address is inside `100.64.0.0/10`.
+- **The outside-in view is only as good as the prober you name.** Without
+  `--external`, nothing checks the port from the internet; the chain reasons from what
+  it can see from the inside.
+- **Split-horizon detection compares two resolvers, not the world.** A record that is
+  wrong only at a third resolver, or only in one region, is invisible from here.
+- **The IPv6 steps need a working IPv6 stack on this host.** On an IPv4-only line
+  reachdoc reports that AAAA records lead somewhere it cannot follow, which is exactly
+  what a visitor with IPv6 experiences, but it cannot test the path itself.
+- **A pass is not a promise.** reachdoc checks the path it can see. It cannot see your
+  ISP's inbound filtering, a hosting provider's security group, or a reverse proxy in
+  another datacenter.
+
+## 10. Development
 
 ```sh
 gofmt -l . && go vet ./... && go build ./... && go test -race ./...
 ```
 
-CI runs exactly that on Linux, macOS and Windows, against both the declared minimum Go
-and the current stable release. Two further jobs keep this README honest: one fails if
-`go.mod` ever grows a requirement or a non-standard-library package appears anywhere in
-the import graph, and one runs the whole suite inside an empty network namespace with
-`GOPROXY=off`, which is the only real proof that no test touches the network.
+That is the whole toolchain: no linter to install, no code generation, no build tags.
+CI runs exactly that command on Linux, macOS and Windows against Go 1.23 and current
+stable, and adds four jobs whose only purpose is to keep this page honest:
 
-## License
+| Job | What it would catch |
+| --- | --- |
+| `standard library only` | a `require` in `go.mod`, a `go.sum`, a vendor directory, or any non-standard-library package in the import graph |
+| `tests with no network` | a test that opens a socket: the suite runs inside an empty network namespace with `GOPROXY=off` |
+| `cross-compile` | a platform-specific build break on one of the ten OS/architecture pairs listed above |
+| `banner and README` | a malformed or non-self-contained `docs/assets/banner.svg`, a README that no longer opens with it, or a relative link pointing at a file that does not exist |
+
+Statement coverage, from `go test -cover ./...`:
+
+| Package | Statement coverage |
+| --- | ---: |
+| `cmd/reachdoc` | 87.3 % |
+| `internal/checks` | 93.7 % |
+| `internal/netprobe` | 81.5 % |
+| `internal/report` | 96.4 % |
+
+6,950 lines of Go and 5,602 lines of tests: 245 test functions, 449 cases with
+subtests, table-driven throughout. The suite covers, by name, the loopback bind, CGNAT
+in both families, double NAT, a stale DNS record, a split-horizon answer, an expired
+certificate, a wrong-SAN certificate, a redirect loop, AAAA without a route, and the
+short-circuit behaviour when an early check fails.
+
+Contributions are welcome — [CONTRIBUTING.md](CONTRIBUTING.md) has the commit
+conventions and what a pull request is expected to carry. Vulnerabilities go to
+[SECURITY.md](SECURITY.md), not to the issue tracker. Participation is governed by the
+[Code of Conduct](CODE_OF_CONDUCT.md), and all notable changes are recorded in
+[CHANGELOG.md](CHANGELOG.md).
+
+## 11. License
 
 Apache-2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 Copyright (c) 2026 Johan Becker.
