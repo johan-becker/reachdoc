@@ -9,6 +9,7 @@ func TestChainOrderIsStable(t *testing.T) {
 		"host_interfaces",
 		"lan_reachability",
 		"default_gateway",
+		"path_mtu",
 		"nat",
 		"port_mapping",
 		"public_ip",

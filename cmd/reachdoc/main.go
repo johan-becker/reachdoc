@@ -254,6 +254,7 @@ func newSystemEnv(opts *options) (*checks.Env, error) {
 		// The port mapper talks to the router on this LAN only, and only ever
 		// reads: it can discover a mapping, never create one.
 		PortMapper: netprobe.NewSystemPortMapper(httpClient, opts.timeout),
+		PathMTU:    netprobe.NewSystemPathMTU(commander),
 		Firewall:   netprobe.NewSystemFirewall(commander),
 		Gateways:   netprobe.NewSystemGateways(commander),
 		Egress:     netprobe.SystemEgress{},

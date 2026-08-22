@@ -14,14 +14,15 @@ func Chain() []Check {
 		HostInterfaces(),       // 3. what addresses does this host have
 		LANReachability(),      // 4. can the service be reached on its own LAN address
 		DefaultGateway(),       // 5. is there a router, and does it answer
-		NATAndCGNAT(),          // 6. how many translations, and is the carrier one of them
-		PortMappingDiscovery(), // 7. does the router forward this port already
-		PublicIP(),             // 8. what does the internet see
-		ExternalReachability(), // 9. can the outside actually connect (opt-in)
-		HairpinNAT(),           // 10. does the LAN reach the line's own public address
-		DNS(),                  // 11. does the name point at that address
-		TLSCertificate(),       // 12. will a client accept the certificate
-		HTTP(),                 // 13. what does the service finally answer
-		DualStack(),            // 14. does IPv6 agree with what DNS promises
+		PathMTUAndMSS(),        // 6. how big may a packet be on the way out
+		NATAndCGNAT(),          // 7. how many translations, and is the carrier one of them
+		PortMappingDiscovery(), // 8. does the router forward this port already
+		PublicIP(),             // 9. what does the internet see
+		ExternalReachability(), // 10. can the outside actually connect (opt-in)
+		HairpinNAT(),           // 11. does the LAN reach the line's own public address
+		DNS(),                  // 12. does the name point at that address
+		TLSCertificate(),       // 13. will a client accept the certificate
+		HTTP(),                 // 14. what does the service finally answer
+		DualStack(),            // 15. does IPv6 agree with what DNS promises
 	}
 }

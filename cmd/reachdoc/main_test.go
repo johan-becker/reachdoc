@@ -41,8 +41,11 @@ func fakeEnv(mutate func(*checks.Env)) envFactory {
 				Summary: "ufw is active and allows 8096/tcp from anywhere.",
 			}}},
 			Interfaces: &fake.Interfaces{List: []netprobe.Interface{
-				fake.Iface("lo", true, true, "127.0.0.1/8"),
-				fake.Iface("enp3s0", true, false, "192.168.1.50/24"),
+				fake.IfaceMTU("lo", 65536, true, true, "127.0.0.1/8"),
+				fake.IfaceMTU("enp3s0", 1500, true, false, "192.168.1.50/24"),
+			}},
+			PathMTU: &fake.PathMTU{Reading: netprobe.MTUReading{
+				Interface: "enp3s0", RouteMTU: 1500, Source: "ip route get 192.0.2.1",
 			}},
 			Dialer: &fake.Dialer{Outcomes: map[string]netprobe.DialOutcome{
 				"192.168.1.50:8096": netprobe.OutcomeConnected,
@@ -375,6 +378,7 @@ func TestNewSystemEnvWiresEveryInterface(t *testing.T) {
 		"Interfaces":      env.Interfaces,
 		"Listeners":       env.Listeners,
 		"PortMapper":      env.PortMapper,
+		"PathMTU":         env.PathMTU,
 		"Firewall":        env.Firewall,
 		"Gateways":        env.Gateways,
 		"Egress":          env.Egress,

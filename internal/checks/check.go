@@ -165,6 +165,7 @@ type Env struct {
 	Interfaces      netprobe.InterfaceLister
 	Listeners       netprobe.ListenerLister
 	PortMapper      netprobe.PortMapper
+	PathMTU         netprobe.PathMTUReader
 	Firewall        netprobe.FirewallInspector
 	Gateways        netprobe.GatewayFinder
 	Egress          netprobe.EgressAddrer
