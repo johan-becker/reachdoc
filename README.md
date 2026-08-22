@@ -203,7 +203,7 @@ failure, because IPv6 is the way out of it.
 | 7 | Public IP | What the internet sees for this line, over IPv4 and IPv6. |
 | 8 | External port reachability | *Opt-in.* Asks a prober you name to connect to the port from outside. |
 | 9 | DNS | Resolves A and AAAA, compares them with the discovered public addresses, follows the CNAME chain, reports TTLs, and spots stale records and split-horizon answers. |
-| 10 | TLS certificate | Completes the handshake, verifies the chain and the name, reports days to expiry (a warning at 21 days or fewer) and the negotiated version. |
+| 10 | TLS certificate | Completes the handshake, verifies the chain and the name, reports days to expiry (a warning under 21 days) and the negotiated version. |
 | 11 | HTTP response | Makes the request a visitor makes, follows and reports the whole redirect chain, reads HSTS, and catches the "redirects to HTTPS but TLS is broken" loop. |
 | 12 | IPv6 and dual stack | AAAA published with no IPv6 route, IPv6-only reachability, and whether IPv6 offers a way past a carrier NAT. |
 

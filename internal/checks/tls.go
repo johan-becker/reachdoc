@@ -11,9 +11,10 @@ import (
 	"github.com/johan-becker/reachdoc/internal/netprobe"
 )
 
-// certExpiryWarnDays is when a certificate stops being comfortably valid. Below
+// certExpiryWarnDays is when a certificate stops being comfortably valid. Under
 // three weeks there is still time to fix a broken renewal, which is exactly
-// when somebody should be told.
+// when somebody should be told. A certificate with a full 21 days left is still
+// comfortable, so the warning starts below it.
 const certExpiryWarnDays = 21
 
 // TLSCertificate connects, completes a handshake without verifying anything,
@@ -117,7 +118,7 @@ func runTLS(ctx context.Context, env *Env) Result {
 		return untrustedChain(res, env, leaf, probe.Chain, verifyErr)
 	}
 
-	if daysLeft <= certExpiryWarnDays {
+	if daysLeft < certExpiryWarnDays {
 		return res.withStatus(StatusWarn, fmt.Sprintf("The certificate is valid but expires in %d day(s), on %s.", daysLeft, leaf.NotAfter.UTC().Format("2 January 2006"))).
 			withDetail("Nothing is broken yet. If renewal is automatic this is normal; if it is not, this is the last comfortable moment to fix it.").
 			withFix(

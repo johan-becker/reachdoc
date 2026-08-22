@@ -88,6 +88,35 @@ func TestTLSExpiringSoonWarns(t *testing.T) {
 	wantMentions(t, got, "expires in 9 day(s)", "http-01", "port 80")
 }
 
+// The threshold is a spec-named constant, so both sides of it are pinned:
+// under 21 days warns, 21 days and more passes.
+func TestTLSExpiryWarningBoundary(t *testing.T) {
+	tests := []struct {
+		name string
+		left time.Duration
+		want Status
+	}{
+		{"20 days", 20 * 24 * time.Hour, StatusWarn},
+		{"just under 21 days", 21*24*time.Hour - time.Hour, StatusWarn},
+		{"exactly 21 days", 21 * 24 * time.Hour, StatusPass},
+		{"21 days and 23 hours", 21*24*time.Hour + 23*time.Hour, StatusPass},
+		{"22 days", 22 * 24 * time.Hour, StatusPass},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := newTestCA(t)
+			leaf := ca.issue(t, certSpec{
+				commonName: "media.example.com",
+				dnsNames:   []string{"media.example.com"},
+				notAfter:   testTime.Add(tc.left),
+			})
+			env := tlsEnv(t, ca, leaf, ca.cert)
+
+			wantStatus(t, runTLS(context.Background(), env), tc.want)
+		})
+	}
+}
+
 func TestTLSNotYetValidCertificateFails(t *testing.T) {
 	ca := newTestCA(t)
 	leaf := ca.issue(t, certSpec{
