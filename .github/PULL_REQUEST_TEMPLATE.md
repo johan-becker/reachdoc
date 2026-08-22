@@ -27,6 +27,7 @@ gofmt -l . && go vet ./... && go build ./... && go test -race ./...
 - [ ] User-visible changes are recorded in `CHANGELOG.md` under `Unreleased`
 - [ ] Any README output I changed was produced by running the command, not written by hand
 - [ ] Commit subjects follow the conventional format (`feat:`, `fix:`, `test:`, `docs:`, `ci:`, `refactor:`, `chore:`)
+- [ ] Every commit is signed off (`git commit -s`), certifying the [DCO](../DCO) and the [contributor terms](../CONTRIBUTING.md#contributor-terms) — reachdoc is Apache-2.0
 
 ## Related issues
 

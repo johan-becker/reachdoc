@@ -76,6 +76,10 @@ why, what was measured, what was rejected. Work on a branch named for what it do
 (`feat/…`, `fix/…`, `docs/…`, `ci/…`) and merge with `--no-ff` so the branch stays
 visible in the history.
 
+Commit with `-s`. Every commit needs a `Signed-off-by` line certifying the
+[Developer Certificate of Origin](DCO); see [Contributor terms](#contributor-terms)
+below for what that means and for the licensing agreement that goes with it.
+
 ## Pull requests
 
 Before opening one:
@@ -99,6 +103,51 @@ anything you do not want published; the addresses matter more than the names.
 Security issues go to <jo_becker@mailbox.org>, privately — see [SECURITY.md](SECURITY.md).
 Everything else belongs in an issue.
 
-By contributing you agree that your work is licensed under the
-[Apache License, Version 2.0](LICENSE),
-and that you will follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+## Contributor terms
+
+Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+reachdoc is open source under the [Apache License, Version 2.0](LICENSE).
+This section exists to state plainly what terms your contribution arrives
+under — including the patent licence Apache-2.0 carries — rather than leave
+anyone to guess at them.
+
+**Sign off every commit.**
+
+```sh
+git commit -s -m "fix: read nftables one address family at a time"
+```
+
+`-s` appends a line naming you:
+
+```
+Signed-off-by: Jane Doe <jane@example.com>
+```
+
+That line certifies the [Developer Certificate of Origin 1.1](DCO) — the same
+one the Linux kernel uses. In short: you wrote the contribution, or you have the
+right to submit it, and you understand it will be public for ever. The full text
+is in [DCO](DCO); read it before you sign off. Commits without a sign-off cannot
+be merged.
+
+**The licensing part.** By submitting a contribution, you also agree that:
+
+- you license your contribution under the Apache License, Version 2.0, on the
+  same terms as the rest of the project; **and**
+- you grant, as section 3 of that licence provides, a perpetual, worldwide,
+  non-exclusive, irrevocable, royalty-free patent licence over your
+  contribution to everyone who receives the software.
+
+**You keep your copyright.** This is a licence, not an assignment. Nothing here
+takes your work away from you: you may keep using, relicensing and republishing
+your own contribution anywhere else, under any terms you like. It grants
+everyone who receives reachdoc the right to use your contribution on the same
+Apache-2.0 terms as the rest of the project.
+
+If that is not something you want to agree to — a completely reasonable
+position — please open an issue describing the change instead of a pull request,
+and I will implement it myself. Bug reports, reproductions, real-world
+diagnoses, benchmarks and documentation corrections need none of this and are
+very welcome.
+
+Questions about any of it: <jo_becker@mailbox.org>.
