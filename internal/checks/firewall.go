@@ -75,7 +75,7 @@ func runLocalFirewall(ctx context.Context, env *Env) Result {
 		res.Status = StatusWarn
 		res.Summary = fmt.Sprintf("The local firewall tools disagree about inbound TCP port %d: %s says it is allowed, %s says it is blocked.",
 			port, joinStrings(toolNames(allowers)), joinStrings(toolNames(blockers)))
-		res.Fix = append(res.Fix, "Check the rule lists by hand; the two front ends below are reading the same kernel state and reporting different things.")
+		res.Fix = append(res.Fix, "Check the rule lists by hand: the tools below are looking at the same host and reporting different things, so one of them is reading a rule the other cannot see.")
 		for _, b := range blockers {
 			res.Fix = append(res.Fix, firewallFix(b.Tool, port)...)
 		}
