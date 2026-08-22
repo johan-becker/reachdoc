@@ -85,6 +85,14 @@ the release: fields are added, never removed or repurposed, without incrementing
 
 ### Fixed
 
+- **The proxy verdict now changes what the TLS and HTTP steps say.** Behind a reverse
+  proxy the certificate is the proxy's and a 5xx is the proxy reporting on an origin
+  reachdoc never reached, and both steps say so where the reader is looking.
+- **A half-proxied name no longer attributes its direct addresses to the proxy.**
+- **A port mapping is not judged against addresses reachdoc does not have.** With this
+  host's own addresses unknown, "that is not this machine" would have been an invention.
+- **An interface whose MTU the platform does not report no longer prints "0 bytes".**
+- **`--watch` stops on a permanent wiring error** instead of repeating it every interval.
 - **Firewall rulesets are read the way the kernel evaluates them.** `iptables` and
   `nftables` follow jumps into user chains, so a port opened by ufw, firewalld, Docker
   or fail2ban — all of which leave the input policy at `DROP` and put their accept

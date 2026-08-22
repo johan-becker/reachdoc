@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -149,4 +150,19 @@ func TestPathMTUFallsBackToTheInterfaceHoldingTheLANAddress(t *testing.T) {
 
 	wantStatus(t, got, StatusWarn)
 	wantMentions(t, got, "enp3s0", "1492")
+}
+
+// Reporting "whose MTU is 0 bytes" would be worse than saying nothing.
+func TestPathMTUDoesNotPrintAnUnknownInterfaceMTU(t *testing.T) {
+	env := mtuEnv(t, 0, 1492)
+
+	got := runPathMTU(context.Background(), env)
+
+	wantStatus(t, got, StatusWarn)
+	for _, line := range got.Detail {
+		if strings.Contains(line, "0 bytes") {
+			t.Errorf("an unknown MTU was printed as a number: %q", line)
+		}
+	}
+	wantMentions(t, got, "did not report")
 }

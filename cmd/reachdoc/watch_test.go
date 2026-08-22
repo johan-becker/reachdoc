@@ -232,3 +232,25 @@ func nonEmptyLines(s string) []string {
 	}
 	return out
 }
+
+// newEnv performs no I/O, so a failure there is permanent. Retrying it every
+// interval would print the same line until somebody noticed.
+func TestWatchStopsRatherThanRepeatingAPermanentError(t *testing.T) {
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"--watch=30s", "http://media.example.com:8096"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	var out strings.Builder
+	tick := make(chan time.Time)
+	code := watchLoop(context.Background(), &out, opts, func(*options) (*checks.Env, error) {
+		return nil, errNoIPv6
+	}, tick, func() time.Time { return fixedNow })
+
+	if code != report.ExitUsage {
+		t.Errorf("exit = %d, want %d", code, report.ExitUsage)
+	}
+	if n := strings.Count(out.String(), "no endpoint reported an IPv6 address"); n != 1 {
+		t.Errorf("the error was printed %d times, want once", n)
+	}
+}

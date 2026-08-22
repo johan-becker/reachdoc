@@ -155,7 +155,7 @@ func mappedResult(res Result, env *Env, m netprobe.PortMapping, port int) Result
 			"Enable the existing forward in the router's port-forwarding page, or delete it and add it again.",
 		}
 		return res
-	case m.InternalAddr.IsValid() && !hasAddr(env.State.LANAddrs, m.InternalAddr):
+	case m.InternalAddr.IsValid() && len(env.State.LANAddrs) > 0 && !hasAddr(env.State.LANAddrs, m.InternalAddr):
 		res.Status = StatusWarn
 		res.Summary = fmt.Sprintf("The router forwards TCP port %d to %s, which is not this machine.", port, m.InternalAddr)
 		res = res.withDetail(

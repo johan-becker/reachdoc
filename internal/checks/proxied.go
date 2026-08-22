@@ -60,7 +60,7 @@ func runProxiedName(_ context.Context, env *Env) Result {
 	case proxied4 && proxied6, proxied4 && len(aaaa) == 0, proxied6 && len(a) == 0:
 		res.Status = StatusWarn
 		res.Summary = fmt.Sprintf("%s resolves into %s's address ranges, so the internet never connects to this line directly.", host, provider.Name)
-		res = res.withDetail(proxiedDetail(provider, host, addrsOf(a, aaaa), env)...)
+		res = res.withDetail(proxiedDetail(provider, host, proxiedAddrs(proxied4, a, proxied6, aaaa), env)...)
 		res.Fix = proxiedFix(provider, host, env)
 		return res
 
@@ -77,7 +77,7 @@ func runProxiedName(_ context.Context, env *Env) Result {
 			fmt.Sprintf("A: %s", joinStrings(recordStrings(a))),
 			fmt.Sprintf("AAAA: %s", joinStrings(recordStrings(aaaa))),
 			"Clients pick an address family before they connect, so some visitors reach the proxy and the rest reach whatever the other record names. The two paths have different certificates, different firewalls and different failure modes, and only one of them is being tested at a time.",
-		}, proxiedDetail(provider, host, addrsOf(a, aaaa), env)...)...)
+		}, proxiedDetail(provider, host, proxiedAddrs(proxied4, a, proxied6, aaaa), env)...)...)
 		res.Fix = append([]string{
 			"Decide which it should be, and make both records agree: either proxy both families or neither. A half-proxied name is the hardest kind of outage to reproduce, because it depends on the visitor's network.",
 		}, proxiedFix(provider, host, env)...)
@@ -137,7 +137,17 @@ func proxiedBy(table *netprobe.ProxyTable, records []netprobe.IPRecord) (netprob
 	return found, true
 }
 
-func addrsOf(sets ...[]netprobe.IPRecord) []netip.Addr {
+// proxiedAddrs returns only the addresses that are actually the proxy's. A
+// half-proxied name has records in both camps, and naming a direct address as
+// one the provider answers on would be simply untrue.
+func proxiedAddrs(proxied4 bool, a []netprobe.IPRecord, proxied6 bool, aaaa []netprobe.IPRecord) []netip.Addr {
+	var sets [][]netprobe.IPRecord
+	if proxied4 {
+		sets = append(sets, a)
+	}
+	if proxied6 {
+		sets = append(sets, aaaa)
+	}
 	var out []netip.Addr
 	for _, set := range sets {
 		for _, r := range set {

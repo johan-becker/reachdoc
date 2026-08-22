@@ -58,8 +58,10 @@ func runPathMTU(ctx context.Context, env *Env) Result {
 		"mss":           mss,
 		"mss_ipv6":      netprobe.MSSFor(mtu, true),
 	}}
-	if iface != "" {
+	if iface != "" && ifaceMTU > 0 {
 		res = res.withDetail(fmt.Sprintf("Packets leave by %s, whose MTU is %d bytes.", iface, ifaceMTU))
+	} else if iface != "" {
+		res = res.withDetail(fmt.Sprintf("Packets leave by %s, whose own MTU this platform did not report.", iface))
 	}
 	if reading.RouteMTU > 0 && reading.Source != "" {
 		res = res.withDetail(fmt.Sprintf("The routing table reports an MTU of %d for the route to the internet (%s).", reading.RouteMTU, reading.Source))

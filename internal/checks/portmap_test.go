@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -193,4 +194,19 @@ func TestPortMappingOffersTheIPv6RouteOut(t *testing.T) {
 	got := runPortMapping(context.Background(), env)
 
 	wantMentions(t, got, "ipv6 needs no forward", "2a02:8071:3d1:1a00::50")
+}
+
+// Without this host's own addresses there is nothing to compare a mapping
+// with, and "that is not this machine" would be an invention.
+func TestPortMappingDoesNotJudgeAMappingWithNothingToCompareItTo(t *testing.T) {
+	m := fake.Mapping(8096, "192.168.1.77:8096", "jellyfin")
+	env := portMapEnv(t, []netprobe.PortMapSupport{upnpWith(&m)})
+	env.State.LANAddrs = nil
+
+	got := runPortMapping(context.Background(), env)
+
+	wantStatus(t, got, StatusPass)
+	if strings.Contains(strings.ToLower(got.Summary), "not this machine") {
+		t.Errorf("summary = %q, want no verdict about a host whose addresses are unknown", got.Summary)
+	}
 }

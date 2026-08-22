@@ -51,6 +51,14 @@ func runTLS(ctx context.Context, env *Env) Result {
 	}
 
 	res := Result{Facts: map[string]any{"server_name": serverName}}
+	if proxy := env.State.Proxy; proxy != "" {
+		// The reverse-proxy step has already established that this name
+		// resolves into somebody else's ranges. Whatever the handshake finds
+		// below belongs to them, and reading it as a verdict on this host's
+		// own certificate is the mistake worth heading off.
+		res.Facts["proxied_by"] = proxy
+		res = res.withDetail(fmt.Sprintf("This certificate is %s's, not this host's: the name resolves into their ranges. The origin's own certificate is not tested by this step and does not have to be publicly trusted.", proxy))
+	}
 	if probe.HandshakeErr != "" {
 		return handshakeFailure(res, env, probe)
 	}
