@@ -51,7 +51,7 @@ interesting targets:
 
 - A wrong diagnosis that is merely wrong. That is a bug — please open an issue, ideally
   with `--json` output.
-- The endpoints reachdoc queries by default (`api.ipify.org`, `icanhazip.com`,
+- The endpoints reachdoc queries by default (`api.ipify.org`, `api6.ipify.org`, `icanhazip.com`,
   `ifconfig.co`, `1.1.1.1`). Their behaviour is theirs; `--public-ip` and
   `--compare-resolver=off` switch them off entirely.
 - Whatever an external prober you configured does with the address and port you told it.

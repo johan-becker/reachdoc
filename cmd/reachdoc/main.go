@@ -304,24 +304,45 @@ func compareResolverFor(server string, primary netprobe.Resolver, timeout time.D
 	return netprobe.NewWireResolver(addr, timeout), nil
 }
 
+// publicIPFor decides where the public address comes from.
+//
+// --public-ip means "instead of discovering them", so a supplied address turns
+// discovery off completely. Falling back to the echo endpoints for the family
+// the user did not supply would send an HTTPS request to a third party that the
+// user has just asked reachdoc not to contact, and print an address they
+// deliberately kept out of the report.
 func publicIPFor(opts *options) netprobe.PublicIPDiscoverer {
-	discovered := netprobe.NewHTTPPublicIP(opts.timeout)
-	if !opts.publicV4.IsValid() && !opts.publicV6.IsValid() {
-		return discovered
+	if opts.publicV4.IsValid() || opts.publicV6.IsValid() {
+		return netprobe.StaticPublicIP{V4: opts.publicV4, V6: opts.publicV6}
 	}
-	// A supplied address wins; the other family is still discovered.
-	return netprobe.FallbackPublicIP{
-		netprobe.StaticPublicIP{V4: opts.publicV4, V6: opts.publicV6},
-		discovered,
-	}
+	return netprobe.NewHTTPPublicIP(opts.timeout)
 }
 
 // newHTTPClient returns a client that does not follow redirects, because
 // reachdoc follows them itself in order to report the whole chain.
+//
+// It uses no proxy, on purpose. reachdoc measures the path from this host to
+// the service; a request that goes to HTTPS_PROXY instead measures the proxy,
+// reports the proxy's block page as the service's answer, and hands the target
+// URL to a third party that the README's "what leaves your machine" table does
+// not name.
 func newHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:       timeout * 2,
+		Transport:     directTransport(timeout),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// directTransport is an HTTP transport that always connects to the host it was
+// given, with no proxy in between.
+func directTransport(timeout time.Duration) *http.Transport {
+	d := &net.Dialer{Timeout: timeout}
+	return &http.Transport{
+		Proxy:                 nil,
+		DialContext:           d.DialContext,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
 	}
 }
 

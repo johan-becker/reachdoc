@@ -420,13 +420,18 @@ every packet it sends anywhere but your own network.
 
 | | What is sent, and where | Turn it off with |
 |---|---|---|
-| Public address discovery *(on by default)* | An HTTPS GET to `api.ipify.org`, `icanhazip.com` or `ifconfig.co`, which answer with the address they see. Nothing about your service is sent. | `--public-ip ADDRESS` |
+| Public address discovery *(on by default)* | An HTTPS GET to `api.ipify.org` (`api6.ipify.org` for IPv6), `icanhazip.com` or `ifconfig.co`, which answer with the address they see. Nothing about your service is sent. | `--public-ip ADDRESS` |
 | Second-opinion DNS *(on by default)* | One DNS query for your target's name to `1.1.1.1:53`, to compare with the system resolver's answer. | `--compare-resolver=off` |
 | External port probe *(off by default)* | Your public address and the port number, to the prober **you** name. | omit `--external` |
 
+`--public-ip ADDRESS` turns discovery off rather than pinning one family: give it one
+address and reachdoc asks nobody, for either family.
+
 Everything else happens between this host and its own network. reachdoc never changes
 anything: no firewall rules, no UPnP or NAT-PMP mappings, no configuration files. Every
-system command it runs is a read-only status query.
+system command it runs is a read-only status query. It also ignores `HTTP_PROXY` and
+`HTTPS_PROXY`: a proxy would measure the path to the proxy rather than the path to your
+service, and would disclose the target to a party that is not in the table above.
 
 There is no default external prober, on purpose: reachdoc will not pick a third party
 to tell about your open port. `--external-prober` takes any HTTP endpoint that follows

@@ -151,3 +151,46 @@ func TestHTTPExternalProberWithoutEndpoint(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNoProberEndpoint", err)
 	}
 }
+
+// A private prober is normally authenticated by a token in the URL, and the
+// endpoint is copied into --json, which is exactly the artefact people paste
+// into a bug report.
+func TestProbePortRedactsCredentialsInTheReportedEndpoint(t *testing.T) {
+	doer := &recordingDoer{responses: map[string]*http.Response{
+		"https://reachdoc:s3cr3t@probe.example.net/check?host=203.0.113.10&port=8096": {
+			StatusCode: 200, Status: "200 OK", Body: nopBody("open"),
+		},
+	}}
+	prober := &HTTPExternalProber{Endpoint: "https://reachdoc:s3cr3t@probe.example.net/check", Client: doer}
+
+	got, err := prober.ProbePort(context.Background(), "203.0.113.10", 8096)
+	if err != nil {
+		t.Fatalf("ProbePort: %v", err)
+	}
+	if strings.Contains(got.Endpoint, "s3cr3t") {
+		t.Errorf("reported endpoint leaks the password: %s", got.Endpoint)
+	}
+	if !strings.Contains(got.Endpoint, "reachdoc") {
+		t.Errorf("reported endpoint = %s, want the user name kept", got.Endpoint)
+	}
+	// The real credentials still have to go on the wire.
+	if len(doer.urls) != 1 || !strings.Contains(doer.urls[0], "s3cr3t") {
+		t.Errorf("request URLs = %v, want the credentials sent", doer.urls)
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"https://probe.example/check", "https://probe.example/check"},
+		{"https://user:pw@probe.example/check", "https://user:xxxxx@probe.example/check"},
+		{"https://tokenonly@probe.example/check", "https://xxxxx@probe.example/check"},
+		{"::not a url::", "::not a url::"},
+	}
+	for _, tc := range tests {
+		if got := RedactURL(tc.in); got != tc.want {
+			t.Errorf("RedactURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
