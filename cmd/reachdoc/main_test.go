@@ -957,3 +957,54 @@ func TestUsageErrorsAlwaysExitThree(t *testing.T) {
 		}
 	}
 }
+
+// --list-presets and --explain returned before the flag values were checked,
+// so contradictory flags were silently accepted -- while each of them on its
+// own with a target was correctly rejected with exit 3. A rule that applies
+// only to some invocations is not a rule the README can describe.
+func TestListPresetsAndExplainValidateTheirFlagsToo(t *testing.T) {
+	for _, args := range [][]string{
+		{"--explain=nat", "--color=purple"},
+		{"--explain=nat", "--json", "--quiet"},
+		{"--explain=nat", "--external"},
+		{"--explain=nat", "--watch=1s"},
+		{"--explain=nat", "--timeout=0"},
+		{"--list-presets", "--color=purple"},
+		{"--list-presets", "--json", "--quiet"},
+		{"--list-presets", "--watch=1s"},
+		{"--list-presets", "--port=70000"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out, errOut strings.Builder
+			if code := run(args, &out, &errOut, fakeEnv(nil)); code != report.ExitUsage {
+				t.Errorf("exit = %d, want %d (stdout: %q)", code, report.ExitUsage, out.String())
+			}
+			if out.Len() != 0 {
+				t.Errorf("a usage error must write nothing to stdout, got %q", out.String())
+			}
+		})
+	}
+}
+
+// Both modes still work with the flags they are allowed, and neither needs a
+// target.
+func TestListPresetsAndExplainStillWorkOnTheirOwn(t *testing.T) {
+	for _, args := range [][]string{
+		{"--explain=nat"},
+		{"--explain=nat", "--color=never"},
+		{"--list-presets"},
+		{"--list-presets", "--no-color"},
+		{"--list-presets", "--quiet"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out, errOut strings.Builder
+			code := run(args, &out, &errOut, fakeEnv(nil))
+			if code != report.ExitOK {
+				t.Errorf("exit = %d, want %d (stderr: %s)", code, report.ExitOK, errOut.String())
+			}
+			if out.Len() == 0 {
+				t.Error("nothing was printed")
+			}
+		})
+	}
+}
