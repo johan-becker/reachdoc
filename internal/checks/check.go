@@ -160,6 +160,8 @@ type Env struct {
 	// ProxyRanges places an address inside a known reverse proxy or CDN. nil
 	// means the built-in table.
 	ProxyRanges *netprobe.ProxyTable
+	// Preset is the service being diagnosed, when --preset named one.
+	Preset *Preset
 
 	Resolver        netprobe.Resolver
 	CompareResolver netprobe.Resolver
