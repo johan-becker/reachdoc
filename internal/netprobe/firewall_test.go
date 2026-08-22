@@ -114,6 +114,37 @@ const firewalldListAll = `public (active)
   rich rules:
 `
 
+// firewalldListAllZones is "firewall-cmd --list-all-zones" on a host where
+// NetworkManager put the wired interface in the "home" zone while the default
+// zone is still "public". The port is open; it is open in the other zone.
+const firewalldListAllZones = `home (active)
+  target: default
+  interfaces: enp3s0
+  sources:
+  services: dhcpv6-client mdns ssh
+  ports: 8096/tcp
+  protocols:
+  rich rules:
+
+public
+  target: default
+  interfaces:
+  sources:
+  services: dhcpv6-client ssh
+  ports:
+  protocols:
+  rich rules:
+
+work
+  target: default
+  interfaces:
+  sources:
+  services: ssh
+  ports:
+  protocols:
+  rich rules:
+`
+
 func TestParseFirewalld(t *testing.T) {
 	got := ParseFirewalld("running\n", firewalldListAll, 8096, "tcp")
 	if got.Active != Yes || got.PortAllowed != Yes {
@@ -121,11 +152,6 @@ func TestParseFirewalld(t *testing.T) {
 	}
 	if !strings.Contains(got.Summary, "public") {
 		t.Errorf("summary %q should name the zone", got.Summary)
-	}
-
-	got = ParseFirewalld("running\n", firewalldListAll, 8443, "tcp")
-	if got.PortAllowed != No || got.DefaultInboundDeny != Yes {
-		t.Fatalf("got %+v, want an unlisted port to be reported as blocked", got)
 	}
 
 	got = ParseFirewalld("running\n", firewalldListAll, 22, "tcp")
@@ -136,6 +162,59 @@ func TestParseFirewalld(t *testing.T) {
 	got = ParseFirewalld("not running\n", "FirewallD is not running\n", 8096, "tcp")
 	if got.Active != No || got.PortAllowed != Yes {
 		t.Fatalf("got %+v, want a stopped firewalld to block nothing", got)
+	}
+}
+
+// A port opened in the zone the interface is actually bound to is open, even
+// when the default zone knows nothing about it.
+func TestParseFirewalldReadsEveryActiveZone(t *testing.T) {
+	got := ParseFirewalld("running\n", firewalldListAllZones, 8096, "tcp")
+	if got.PortAllowed != Yes {
+		t.Fatalf("got %+v, want the port allowed by the zone enp3s0 is in", got)
+	}
+	if !strings.Contains(got.Summary, "home") {
+		t.Errorf("summary %q should name the zone that allows it", got.Summary)
+	}
+
+	got = ParseFirewalld("running\n", firewalldListAllZones, 8443, "tcp")
+	if got.PortAllowed != No || got.DefaultInboundDeny != Yes {
+		t.Fatalf("got %+v, want a port no zone mentions to be reported as blocked", got)
+	}
+	if !strings.Contains(got.Summary, "home") {
+		t.Errorf("summary %q should name the active zone it read", got.Summary)
+	}
+}
+
+// When only the default zone could be read, "no rule for this port" is a guess
+// about the zones that were not read, so it degrades to a warning.
+func TestParseFirewalldSingleZoneIsNotConclusive(t *testing.T) {
+	got := ParseFirewalld("running\n", firewalldListAll, 8443, "tcp")
+	if got.PortAllowed != Unknown {
+		t.Fatalf("got %+v, want unknown when only one zone was readable", got)
+	}
+	if len(got.Notes) == 0 || !strings.Contains(strings.Join(got.Notes, " "), "--list-all-zones") {
+		t.Errorf("notes %v should say how to read every zone", got.Notes)
+	}
+}
+
+func TestSystemFirewallReadsEveryFirewalldZone(t *testing.T) {
+	cmd := &stubCommander{
+		paths: map[string]string{"firewall-cmd": "/usr/bin/firewall-cmd"},
+		out: map[string][]byte{
+			"firewall-cmd --state":          []byte("running\n"),
+			"firewall-cmd --list-all-zones": []byte(firewalldListAllZones),
+			// The default zone, which is the only thing --list-all shows, has
+			// no rule for the port: reading that alone is the bug.
+			"firewall-cmd --list-all": []byte("public (active)\n  target: default\n  interfaces:\n  services: ssh\n  ports:\n"),
+		},
+	}
+	fw := &SystemFirewall{GOOS: "linux", Cmd: cmd}
+	got, err := fw.Inspect(context.Background(), 8096, "tcp")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].PortAllowed != Yes {
+		t.Fatalf("got %+v, want the port allowed by the non-default zone", got)
 	}
 }
 
@@ -231,6 +310,195 @@ func TestParseIPTables(t *testing.T) {
 	}
 }
 
+// iptablesUFW is "iptables -S" on an Ubuntu host with "ufw allow 8096/tcp".
+// The INPUT policy is DROP and every accept rule lives in a ufw chain, which
+// is how every mainstream front end writes a ruleset.
+const iptablesUFW = `-P INPUT DROP
+-P FORWARD DROP
+-P OUTPUT ACCEPT
+-N ufw-before-input
+-N ufw-user-input
+-N ufw-after-input
+-A INPUT -j ufw-before-input
+-A ufw-before-input -i lo -j ACCEPT
+-A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A ufw-before-input -j ufw-user-input
+-A ufw-user-input -p tcp -m tcp --dport 22 -j ACCEPT
+-A ufw-user-input -p tcp -m tcp --dport 8096 -j ACCEPT
+-A ufw-user-input -p udp -m udp --dport 8096 -j ACCEPT
+-A ufw-before-input -j ufw-after-input
+-A ufw-after-input -p tcp -m tcp --dport 445 -j DROP
+`
+
+func TestParseIPTablesFollowsUserChains(t *testing.T) {
+	tests := []struct {
+		port int
+		want Tristate
+		why  string
+	}{
+		{8096, Yes, "accepted in ufw-user-input, two jumps below INPUT"},
+		{22, Yes, "accepted in ufw-user-input"},
+		{445, No, "dropped in ufw-after-input"},
+		{9000, No, "no chain accepts it and the INPUT policy is DROP"},
+	}
+	for _, tc := range tests {
+		got := ParseIPTables(iptablesUFW, tc.port, "tcp")
+		if got.PortAllowed != tc.want {
+			t.Errorf("port %d: PortAllowed = %v, want %v (%s)\nsummary: %s",
+				tc.port, got.PortAllowed, tc.want, tc.why, got.Summary)
+		}
+	}
+}
+
+// A jump to a target reachdoc cannot follow leaves the answer unknown rather
+// than turning "the policy is DROP" into a confident verdict.
+func TestParseIPTablesUnknownTargetIsNotAVerdict(t *testing.T) {
+	ruleset := "-P INPUT DROP\n-A INPUT -j SOMETHING-ELSE\n"
+	got := ParseIPTables(ruleset, 8096, "tcp")
+	if got.PortAllowed != Unknown {
+		t.Fatalf("got %+v, want unknown when a jump could not be followed", got)
+	}
+}
+
+func TestParseIPTablesLoopbackAcceptIsNotAnOpenPort(t *testing.T) {
+	ruleset := "-P INPUT DROP\n-A INPUT -i lo -p tcp -j ACCEPT\n"
+	if got := ParseIPTables(ruleset, 8096, "tcp"); got.PortAllowed != No {
+		t.Fatalf("got %+v, want a loopback-only accept not to open the port", got)
+	}
+}
+
+// nftCounters is what "nft list ruleset" prints once the counters have moved:
+// bare numbers that are packet and byte totals, not ports.
+const nftCounters = `table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		tcp dport 22 counter packets 12 bytes 8096 accept
+		tcp dport 25 counter packets 3 bytes 180 drop
+	}
+}
+`
+
+func TestParseNFTablesIgnoresCounters(t *testing.T) {
+	if got := ParseNFTables(nftCounters, 8096, "tcp"); got.PortAllowed != No {
+		t.Errorf("got %+v, want the byte counter 8096 not to be read as a port", got)
+	}
+	if got := ParseNFTables(nftCounters, 180, "tcp"); got.PortAllowed != No {
+		t.Errorf("got %+v, want the byte counter 180 not to be read as a port", got)
+	}
+	if got := ParseNFTables(nftCounters, 22, "tcp"); got.PortAllowed != Yes {
+		t.Errorf("got %+v, want the counted rule for 22 still to be read", got)
+	}
+}
+
+func TestParseNFTablesNegatedPort(t *testing.T) {
+	ruleset := `table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		tcp dport != 22 accept
+	}
+}
+`
+	if got := ParseNFTables(ruleset, 8096, "tcp"); got.PortAllowed != Yes {
+		t.Errorf("got %+v, want everything but 22 accepted", got)
+	}
+	if got := ParseNFTables(ruleset, 22, "tcp"); got.PortAllowed != No {
+		t.Errorf("got %+v, want 22 itself left to the drop policy", got)
+	}
+}
+
+// nftFirewalld is how firewalld writes its ruleset: the base chain jumps into
+// per-zone chains and ends in an unconditional reject.
+const nftFirewalld = `table inet firewalld {
+	chain filter_INPUT {
+		type filter hook input priority filter + 10; policy accept;
+		ct state established,related accept
+		iifname "lo" accept
+		jump filter_INPUT_ZONES
+		reject with icmpx admin-prohibited
+	}
+	chain filter_INPUT_ZONES {
+		iifname "enp3s0" goto filter_IN_home
+		goto filter_IN_public
+	}
+	chain filter_IN_home {
+		jump filter_IN_home_allow
+	}
+	chain filter_IN_home_allow {
+		tcp dport 8096 ct state { new, untracked } accept
+		tcp dport 22 ct state { new, untracked } accept
+	}
+	chain filter_IN_public {
+		jump filter_IN_public_allow
+	}
+	chain filter_IN_public_allow {
+		tcp dport 22 ct state { new, untracked } accept
+	}
+}
+`
+
+func TestParseNFTablesFollowsJumps(t *testing.T) {
+	if got := ParseNFTables(nftFirewalld, 8096, "tcp"); got.PortAllowed != Yes {
+		t.Errorf("got %+v, want the port accepted three jumps below the input hook", got)
+	}
+	// The base chain ends in an unconditional reject, so "policy accept" does
+	// not make an unlisted port reachable.
+	got := ParseNFTables(nftFirewalld, 9000, "tcp")
+	if got.PortAllowed != No || got.DefaultInboundDeny != Yes {
+		t.Errorf("got %+v, want the catch-all reject to count as a default deny", got)
+	}
+}
+
+func TestParseNFTablesUnreadableJumpIsNotAVerdict(t *testing.T) {
+	ruleset := `table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		jump somewhere_else
+	}
+}
+`
+	if got := ParseNFTables(ruleset, 8096, "tcp"); got.PortAllowed != Unknown {
+		t.Fatalf("got %+v, want unknown when a jump target is missing", got)
+	}
+}
+
+const ufwLimitSSH = `Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     LIMIT IN    Anywhere
+22/tcp (v6)                LIMIT IN    Anywhere (v6)
+`
+
+// "ufw limit 22/tcp" is the recommended way to expose SSH; reading it as no
+// rule at all closes a port that is open.
+func TestParseUFWLimitAllowsThePort(t *testing.T) {
+	got := ParseUFW(ufwLimitSSH, 22, "tcp")
+	if got.PortAllowed != Yes {
+		t.Fatalf("got %+v, want a LIMIT rule to allow the port", got)
+	}
+	if len(got.Notes) == 0 || !strings.Contains(strings.Join(got.Notes, " "), "LIMIT") {
+		t.Errorf("notes %v should explain that new connections are rate-limited", got.Notes)
+	}
+	if got := ParseUFW(ufwLimitSSH, 8096, "tcp"); got.PortAllowed != No {
+		t.Errorf("got %+v, want an unmentioned port still to be blocked", got)
+	}
+}
+
+func TestParseUFWUnknownActionIsNotSilence(t *testing.T) {
+	text := `Status: active
+Default: deny (incoming), allow (outgoing), disabled (routed)
+
+To                         Action      From
+--                         ------      ----
+8096/tcp                   THROTTLE IN Anywhere
+`
+	if got := ParseUFW(text, 8096, "tcp"); got.PortAllowed != Unknown {
+		t.Fatalf("got %+v, want an unrecognised action to degrade to unknown", got)
+	}
+}
+
 func TestParsePF(t *testing.T) {
 	enabled := "Status: Enabled for 4 days 02:11:55           Debug: Urgent\n"
 	disabled := "Status: Disabled                              Debug: Urgent\n"
@@ -257,6 +525,51 @@ block drop in proto tcp from any to any port = 8096
 	permissive := ParsePF(enabled, "scrub-anchor \"com.apple/*\" all fragment reassemble\n", 8096, "tcp")
 	if permissive.PortAllowed != Unknown || len(permissive.Notes) == 0 {
 		t.Errorf("macOS default ruleset: got %+v, want unknown with an explanatory note", permissive)
+	}
+}
+
+// A port number that is a prefix of the port in a rule is a different port.
+// 80/8096, 22/2222 and 443/4433 are everyday pairs.
+func TestParsePFMatchesPortsExactly(t *testing.T) {
+	enabled := "Status: Enabled for 4 days 02:11:55           Debug: Urgent\n"
+	rules := `block drop in all
+pass in proto tcp from any to any port = 8096 flags S/SA keep state
+block drop in quick proto tcp from any to any port = 2222
+`
+	for _, port := range []int{80, 809, 8, 22, 222} {
+		got := ParsePF(enabled, rules, port, "tcp")
+		if got.PortAllowed != No {
+			t.Errorf("port %d: got %+v, want the catch-all block to decide it", port, got)
+		}
+	}
+	if got := ParsePF(enabled, rules, 8096, "tcp"); got.PortAllowed != Yes {
+		t.Errorf("port 8096: got %+v, want the pass rule to be found", got)
+	}
+	if got := ParsePF(enabled, rules, 2222, "tcp"); got.PortAllowed != No {
+		t.Errorf("port 2222: got %+v, want the block rule to be found", got)
+	}
+}
+
+func TestParsePFPortOperands(t *testing.T) {
+	enabled := "Status: Enabled\n"
+	tests := []struct {
+		rule string
+		port int
+		want Tristate
+	}{
+		{"pass in proto tcp from any to any port 2000:3000", 2500, Yes},
+		{"pass in proto tcp from any to any port 2000:3000", 3001, No},
+		{"pass in proto tcp from any to any port != 22", 8096, Yes},
+		{"pass in proto tcp from any to any port > 1024", 8096, Yes},
+		{"pass in proto tcp from any to any port > 1024", 80, No},
+		{"pass in proto tcp from any port = 8096 to any port = 443", 8096, No},
+		{"pass in proto tcp from any port = 8096 to any port = 443", 443, Yes},
+	}
+	for _, tc := range tests {
+		got := ParsePF(enabled, "block drop in all\n"+tc.rule+"\n", tc.port, "tcp")
+		if got.PortAllowed != tc.want {
+			t.Errorf("%q with port %d: PortAllowed = %v, want %v", tc.rule, tc.port, got.PortAllowed, tc.want)
+		}
 	}
 }
 

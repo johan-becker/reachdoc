@@ -52,7 +52,12 @@ func (s *SystemFirewall) Inspect(ctx context.Context, port int, proto string) ([
 		if text, ok := run("ufw", "status", "verbose"); ok {
 			out = append(out, ParseUFW(text, port, proto))
 		}
-		if text, ok := run("firewall-cmd", "--list-all"); ok {
+		if text, ok := run("firewall-cmd", "--list-all-zones"); ok {
+			// --list-all shows only the default zone, and the interface that
+			// serves the target is often bound to another one.
+			if strings.TrimSpace(text) == "" {
+				text, _ = run("firewall-cmd", "--list-all")
+			}
 			state, _ := run("firewall-cmd", "--state")
 			out = append(out, ParseFirewalld(state, text, port, proto))
 		}
@@ -145,12 +150,16 @@ func ParseUFW(text string, port int, proto string) FirewallStatus {
 	st := FirewallStatus{Tool: "ufw", Present: true}
 	var allowedAnywhere, allowedRestricted bool
 	var restrictions []string
-	var denied bool
+	var denied, rateLimited, unknownAction, inRules bool
 
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		lower := strings.ToLower(line)
+		if strings.HasPrefix(line, "To") && strings.Contains(line, "Action") {
+			inRules = true
+			continue
+		}
 		switch {
 		case strings.HasPrefix(lower, "status:"):
 			// "inactive" contains "active", so test for it first.
@@ -168,23 +177,21 @@ func ParseUFW(text string, port int, proto string) FirewallStatus {
 			}
 			continue
 		}
-		if !strings.Contains(line, "ALLOW") && !strings.Contains(line, "DENY") && !strings.Contains(line, "REJECT") {
-			continue
-		}
 		// Rule lines look like:
 		//   8096/tcp                   ALLOW IN    Anywhere
 		//   8096                       ALLOW IN    192.168.0.0/16
 		//   22/tcp (v6)                ALLOW IN    Anywhere (v6)
-		idx := strings.Index(line, "ALLOW")
-		action := "ALLOW"
-		if idx < 0 {
-			if i := strings.Index(line, "DENY"); i >= 0 {
-				idx, action = i, "DENY"
-			} else {
-				idx, action = strings.Index(line, "REJECT"), "REJECT"
-			}
-		}
+		//   22/tcp                     LIMIT IN    Anywhere
+		idx, action := ufwAction(line)
 		if idx <= 0 {
+			// A rule whose action reachdoc does not recognise must not be
+			// dropped silently: with the usual "deny (incoming)" default that
+			// would turn an open port into a confident "no rule for it".
+			if inRules && line != "" && !strings.HasPrefix(line, "--") {
+				if first := strings.Fields(line)[0]; PortMatches(first, port, proto) || serviceCovers(first, port, proto) {
+					unknownAction = true
+				}
+			}
 			continue
 		}
 		target := strings.TrimSpace(line[:idx])
@@ -199,9 +206,15 @@ func ParseUFW(text string, port int, proto string) FirewallStatus {
 		if !PortMatches(target, port, proto) && !serviceCovers(target, port, proto) {
 			continue
 		}
-		if action != "ALLOW" {
+		if action == "DENY" || action == "REJECT" {
 			denied = true
 			continue
+		}
+		// LIMIT lets the port through and rate-limits repeated new connections
+		// from one address; "ufw limit 22/tcp" is the standard way to expose
+		// SSH, and reading it as "no rule" closes a port that is open.
+		if action == "LIMIT" {
+			rateLimited = true
 		}
 		if source == "" || strings.EqualFold(source, "Anywhere") {
 			allowedAnywhere = true
@@ -221,10 +234,17 @@ func ParseUFW(text string, port int, proto string) FirewallStatus {
 	case allowedAnywhere:
 		st.PortAllowed = Yes
 		st.Summary = fmt.Sprintf("ufw is active and allows %d/%s from anywhere.", port, proto)
+		if rateLimited {
+			st.Notes = append(st.Notes, fmt.Sprintf("The rule is a LIMIT rule: ufw allows %d/%s but drops connections from an address that opens six or more in thirty seconds.", port, proto))
+		}
 	case allowedRestricted:
 		st.PortAllowed = Unknown
 		st.Summary = fmt.Sprintf("ufw allows %d/%s only from %s.", port, proto, strings.Join(restrictions, ", "))
 		st.Notes = append(st.Notes, "Clients outside those source ranges are still blocked, which includes everyone on the public internet.")
+	case unknownAction:
+		st.PortAllowed = Unknown
+		st.Summary = fmt.Sprintf("ufw has a rule for %d/%s whose action reachdoc does not recognise.", port, proto)
+		st.Notes = append(st.Notes, "Read the rule yourself with: sudo ufw status verbose")
 	case st.DefaultInboundDeny == Yes:
 		st.PortAllowed = No
 		st.Summary = fmt.Sprintf("ufw is active, denies incoming traffic by default, and has no rule for %d/%s.", port, proto)
@@ -238,8 +258,34 @@ func ParseUFW(text string, port int, proto string) FirewallStatus {
 	return st
 }
 
-// ParseFirewalld reads "firewall-cmd --state" and "firewall-cmd --list-all".
-func ParseFirewalld(state, listAll string, port int, proto string) FirewallStatus {
+// ufwAction finds the first known action word in a ufw rule line and where it
+// starts. LIMIT is one of them: ufw's fourth action rate-limits rather than
+// blocks, so treating it as no rule at all closes a port that is open.
+func ufwAction(line string) (idx int, action string) {
+	idx = -1
+	for _, a := range []string{"ALLOW", "DENY", "REJECT", "LIMIT"} {
+		if i := strings.Index(line, a); i >= 0 && (idx < 0 || i < idx) {
+			idx, action = i, a
+		}
+	}
+	return idx, action
+}
+
+// firewalldZone is one zone block of "firewall-cmd --list-all[-zones]".
+type firewalldZone struct {
+	name         string
+	active       bool
+	allows       bool
+	targetAccept bool
+}
+
+// ParseFirewalld reads "firewall-cmd --state" and the zone listing.
+//
+// It reads every zone in the listing rather than the first, because the zone
+// that matters is the one the target's interface is bound to, which is very
+// often not the default zone: NetworkManager puts a wired interface in "home"
+// on many desktop installs while the default stays "public".
+func ParseFirewalld(state, zoneList string, port int, proto string) FirewallStatus {
 	st := FirewallStatus{Tool: "firewalld", Present: true}
 	switch {
 	case strings.Contains(state, "not running"):
@@ -247,18 +293,88 @@ func ParseFirewalld(state, listAll string, port int, proto string) FirewallStatu
 	case strings.Contains(state, "running"):
 		st.Active = Yes
 	}
-	if strings.Contains(listAll, "FirewallD is not running") {
+	if strings.Contains(zoneList, "FirewallD is not running") {
 		st.Active = No
 	}
+	if st.Active == No {
+		st.PortAllowed = Yes
+		st.Summary = "firewalld is installed but not running."
+		return st
+	}
 
-	var zone string
-	var allowed bool
-	sc := bufio.NewScanner(strings.NewReader(listAll))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if zone == "" && strings.HasSuffix(line, "(active)") {
-			zone = strings.TrimSpace(strings.TrimSuffix(line, "(active)"))
+	zones := parseFirewalldZones(zoneList, port, proto)
+	considered := make([]firewalldZone, 0, len(zones))
+	for _, z := range zones {
+		if z.active {
+			considered = append(considered, z)
 		}
+	}
+	if len(considered) == 0 {
+		// No zone is marked active: either nothing is bound to an interface, or
+		// this listing does not say. Judge on everything that was readable.
+		considered = zones
+	}
+
+	var allowing []string
+	for _, z := range considered {
+		if z.allows || z.targetAccept {
+			allowing = append(allowing, z.name)
+		}
+		if z.targetAccept {
+			st.DefaultInboundDeny = No
+		}
+	}
+	if st.DefaultInboundDeny == Unknown && st.Active == Yes {
+		st.DefaultInboundDeny = Yes
+	}
+
+	names := make([]string, 0, len(considered))
+	for _, z := range considered {
+		names = append(names, z.name)
+	}
+
+	switch {
+	case len(allowing) > 0:
+		st.PortAllowed = Yes
+		st.Summary = fmt.Sprintf("firewalld zone %q allows %d/%s.", strings.Join(allowing, ", "), port, proto)
+	case st.Active == Yes && len(zones) > 1:
+		st.PortAllowed = No
+		st.Summary = fmt.Sprintf("no active firewalld zone (%s) has a rule for %d/%s, and their default is to drop.", strings.Join(names, ", "), port, proto)
+	case st.Active == Yes && len(zones) == 1:
+		// Only one zone was readable, so a rule in the zone this interface is
+		// really bound to would be invisible from here.
+		st.PortAllowed = Unknown
+		st.Summary = fmt.Sprintf("firewalld zone %q has no rule for %d/%s, and no other zone could be read.", names[0], port, proto)
+		st.Notes = append(st.Notes, "List every zone to be sure the interface is not in another one: sudo firewall-cmd --list-all-zones")
+	default:
+		st.PortAllowed = Unknown
+		st.Summary = "firewalld state could not be read (this usually needs root)."
+	}
+	return st
+}
+
+// parseFirewalldZones splits a zone listing into zones. Zone headers sit at
+// column zero ("public (active)"); everything belonging to a zone is indented.
+func parseFirewalldZones(text string, port int, proto string) []firewalldZone {
+	var zones []firewalldZone
+	sc := bufio.NewScanner(strings.NewReader(text))
+	for sc.Scan() {
+		raw := sc.Text()
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") && !strings.Contains(line, ":") {
+			zones = append(zones, firewalldZone{
+				name:   strings.Fields(line)[0],
+				active: strings.Contains(line, "(active)") || strings.Contains(line, "active)"),
+			})
+			continue
+		}
+		if len(zones) == 0 {
+			continue
+		}
+		z := &zones[len(zones)-1]
 		key, value, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
@@ -268,41 +384,22 @@ func ParseFirewalld(state, listAll string, port int, proto string) FirewallStatu
 		case "ports":
 			for _, spec := range strings.Fields(value) {
 				if PortMatches(spec, port, proto) {
-					allowed = true
+					z.allows = true
 				}
 			}
 		case "services":
 			for _, name := range strings.Fields(value) {
 				if serviceCovers(name, port, proto) {
-					allowed = true
+					z.allows = true
 				}
 			}
 		case "target":
 			if value == "ACCEPT" {
-				allowed = true
-				st.DefaultInboundDeny = No
+				z.targetAccept = true
 			}
 		}
 	}
-	if st.DefaultInboundDeny == Unknown && st.Active == Yes {
-		st.DefaultInboundDeny = Yes
-	}
-
-	switch {
-	case st.Active == No:
-		st.PortAllowed = Yes
-		st.Summary = "firewalld is installed but not running."
-	case allowed:
-		st.PortAllowed = Yes
-		st.Summary = fmt.Sprintf("firewalld zone %q allows %d/%s.", zone, port, proto)
-	case st.Active == Yes:
-		st.PortAllowed = No
-		st.Summary = fmt.Sprintf("firewalld zone %q has no rule for %d/%s, and its default is to drop.", zone, port, proto)
-	default:
-		st.PortAllowed = Unknown
-		st.Summary = "firewalld state could not be read (this usually needs root)."
-	}
-	return st
+	return zones
 }
 
 // ParseNFTables reads "nft list ruleset".
@@ -320,67 +417,327 @@ func ParseNFTables(text string, port int, proto string) FirewallStatus {
 		return st
 	}
 
-	var inInputChain bool
-	var allowed, dropped bool
-	sc := bufio.NewScanner(strings.NewReader(text))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if strings.Contains(line, "hook input") {
-			inInputChain = true
-			st.Active = Yes
-			switch {
-			case strings.Contains(line, "policy drop"), strings.Contains(line, "policy reject"):
-				st.DefaultInboundDeny = Yes
-			case strings.Contains(line, "policy accept"):
+	chains, order := parseNFTChains(text)
+	var base []*nftChain
+	for _, c := range order {
+		if c.hookInput {
+			base = append(base, c)
+		}
+	}
+	if len(base) == 0 {
+		st.PortAllowed = Unknown
+		st.Summary = "The nftables ruleset has no input chain that applies."
+		return st
+	}
+	st.Active = Yes
+
+	w := &nftWalk{chains: chains, visited: map[string]bool{}, port: port, proto: proto}
+	for _, c := range base {
+		switch c.policyDeny {
+		case Yes:
+			st.DefaultInboundDeny = Yes
+		case No:
+			if st.DefaultInboundDeny == Unknown {
 				st.DefaultInboundDeny = No
 			}
-			continue
 		}
-		if line == "}" {
-			inInputChain = false
-			continue
-		}
-		if !inInputChain || !strings.HasPrefix(line, proto+" dport") {
-			continue
-		}
-		spec := strings.TrimSpace(strings.TrimPrefix(line, proto+" dport"))
-		verdictAccept := strings.Contains(spec, "accept")
-		verdictDrop := strings.Contains(spec, "drop") || strings.Contains(spec, "reject")
-		spec = strings.NewReplacer("accept", "", "drop", "", "reject", "", "counter", "", "{", " ", "}", " ", ",", " ").Replace(spec)
-		for _, field := range strings.Fields(spec) {
-			if !PortMatches(field, port, proto) {
-				continue
-			}
-			if verdictAccept {
-				allowed = true
-			}
-			if verdictDrop {
-				dropped = true
-			}
-		}
+		w.walk(c, 0)
+	}
+	if w.baseDeny {
+		// A base chain that ends in an unconditional drop or reject denies by
+		// default whatever its declared policy says. firewalld's nftables
+		// back end is written exactly like that.
+		st.DefaultInboundDeny = Yes
 	}
 
 	switch {
-	case dropped && !allowed:
+	case w.dropped && !w.allowed:
 		st.PortAllowed = No
 		st.Summary = fmt.Sprintf("The nftables input chain explicitly drops %d/%s.", port, proto)
-	case allowed:
+	case w.allowed:
 		st.PortAllowed = Yes
 		st.Summary = fmt.Sprintf("The nftables input chain accepts %d/%s.", port, proto)
+	case w.unresolved:
+		st.PortAllowed = Unknown
+		st.Summary = fmt.Sprintf("The nftables input chain jumps to a chain that is not in this ruleset, so whether %d/%s is accepted could not be established.", port, proto)
 	case st.DefaultInboundDeny == Yes:
 		st.PortAllowed = No
 		st.Summary = fmt.Sprintf("The nftables input chain has policy drop and no rule for %d/%s.", port, proto)
-	case st.Active == Yes:
+	default:
 		st.PortAllowed = Yes
 		st.Summary = fmt.Sprintf("The nftables input chain has policy accept and no rule blocking %d/%s.", port, proto)
-	default:
-		st.PortAllowed = Unknown
-		st.Summary = "The nftables ruleset has no input chain that applies."
 	}
 	return st
 }
 
+// nftChain is one "chain NAME { ... }" block of an nft ruleset.
+type nftChain struct {
+	table      string
+	name       string
+	hookInput  bool
+	policyDeny Tristate
+	rules      []string
+}
+
+func nftKey(table, chain string) string { return table + "\x00" + chain }
+
+// parseNFTChains indexes every chain in the ruleset, keyed by table and name,
+// and returns them in the order they appear.
+func parseNFTChains(text string) (map[string]*nftChain, []*nftChain) {
+	chains := map[string]*nftChain{}
+	var order []*nftChain
+	var table string
+	var cur *nftChain
+
+	sc := bufio.NewScanner(strings.NewReader(text))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		switch {
+		case line == "":
+			continue
+		case strings.HasPrefix(line, "table ") && strings.HasSuffix(line, "{"):
+			table = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "table "), "{"))
+			cur = nil
+			continue
+		case strings.HasPrefix(line, "chain ") && strings.HasSuffix(line, "{"):
+			name := strings.Trim(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "chain "), "{")), `"`)
+			cur = &nftChain{table: table, name: name}
+			chains[nftKey(table, name)] = cur
+			order = append(order, cur)
+			continue
+		case line == "}":
+			cur = nil
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if strings.HasPrefix(line, "type ") {
+			// The base-chain declaration: "type filter hook input priority 0;
+			// policy drop;".
+			if strings.Contains(line, "hook input") {
+				cur.hookInput = true
+				switch {
+				case strings.Contains(line, "policy drop"), strings.Contains(line, "policy reject"):
+					cur.policyDeny = Yes
+				case strings.Contains(line, "policy accept"):
+					cur.policyDeny = No
+				}
+			}
+			continue
+		}
+		cur.rules = append(cur.rules, line)
+	}
+	return chains, order
+}
+
+// nftWalk follows the input hook chains and the chains they jump to.
+type nftWalk struct {
+	chains  map[string]*nftChain
+	visited map[string]bool
+	port    int
+	proto   string
+
+	allowed    bool
+	dropped    bool
+	baseDeny   bool
+	unresolved bool
+}
+
+func (w *nftWalk) walk(c *nftChain, depth int) {
+	if c == nil {
+		return
+	}
+	if depth > maxChainDepth {
+		w.unresolved = true
+		return
+	}
+	key := nftKey(c.table, c.name)
+	if w.visited[key] {
+		return
+	}
+	w.visited[key] = true
+
+	for _, rule := range c.rules {
+		tokens := strings.Fields(rule)
+		verdict := nftVerdict(tokens)
+		match, aboutPorts := nftRulePort(tokens, w.port, w.proto)
+
+		if aboutPorts && match {
+			switch verdict {
+			case "accept":
+				w.allowed = true
+			case "drop", "reject":
+				w.dropped = true
+			}
+		}
+		if depth == 0 && !aboutPorts && nftUnconditionalDeny(tokens) {
+			w.baseDeny = true
+		}
+		target, isJump := nftJumpTarget(tokens)
+		if !isJump {
+			continue
+		}
+		if aboutPorts && !match {
+			continue // the jump is guarded by a different port
+		}
+		next := w.chains[nftKey(c.table, target)]
+		if next == nil {
+			w.unresolved = true
+			continue
+		}
+		w.walk(next, depth+1)
+	}
+}
+
+// nftVerdict returns the terminal statement of a rule: accept, drop or reject.
+func nftVerdict(tokens []string) string {
+	for _, t := range tokens {
+		switch t {
+		case "accept", "drop", "reject":
+			return t
+		}
+	}
+	return ""
+}
+
+// nftJumpTarget returns the chain a rule jumps or goes to.
+func nftJumpTarget(tokens []string) (string, bool) {
+	for i, t := range tokens {
+		if (t == "jump" || t == "goto") && i+1 < len(tokens) {
+			return strings.Trim(tokens[i+1], `"`), true
+		}
+	}
+	return "", false
+}
+
+// nftUnconditionalDeny reports whether a rule drops or rejects everything that
+// reaches it, i.e. whether it is a chain's catch-all.
+func nftUnconditionalDeny(tokens []string) bool {
+	i := 0
+	if i < len(tokens) && tokens[i] == "counter" {
+		i++
+		for i+1 < len(tokens) && (tokens[i] == "packets" || tokens[i] == "bytes") {
+			i += 2
+		}
+	}
+	return i < len(tokens) && (tokens[i] == "drop" || tokens[i] == "reject")
+}
+
+// nftRulePort reads a rule's destination-port expression.
+//
+// It reads the operand positionally, because "nft list ruleset" prints packet
+// and byte counters as bare numbers: matching every number on the line against
+// the target port makes "tcp dport 22 counter packets 12 bytes 8096 accept"
+// look like a rule about port 8096.
+func nftRulePort(tokens []string, port int, proto string) (match, aboutPorts bool) {
+	for i := 1; i < len(tokens); i++ {
+		if tokens[i] != "dport" {
+			continue
+		}
+		if !strings.EqualFold(tokens[i-1], proto) && tokens[i-1] != "th" {
+			continue
+		}
+		elems, negated, ok := nftPortOperand(tokens, i+1)
+		if !ok {
+			continue
+		}
+		aboutPorts = true
+		hit := false
+		for _, e := range elems {
+			if PortMatches(e, port, proto) {
+				hit = true
+			}
+		}
+		if negated {
+			hit = !hit
+		}
+		if hit {
+			return true, true
+		}
+	}
+	return false, aboutPorts
+}
+
+// nftPortOperand reads the port operand that starts at tokens[i]: a number, a
+// range, or a "{ a, b }" set, optionally negated with "!=".
+func nftPortOperand(tokens []string, i int) (elems []string, negated, ok bool) {
+	if i < len(tokens) && (tokens[i] == "!=" || tokens[i] == "!") {
+		negated = true
+		i++
+	}
+	if i >= len(tokens) {
+		return nil, negated, false
+	}
+	if strings.HasPrefix(tokens[i], "{") {
+		for ; i < len(tokens); i++ {
+			for _, part := range strings.Split(strings.Trim(tokens[i], "{}"), ",") {
+				if part = strings.TrimSpace(part); isPortLike(part) {
+					elems = append(elems, part)
+				}
+			}
+			if strings.Contains(tokens[i], "}") {
+				break
+			}
+		}
+		return elems, negated, len(elems) > 0
+	}
+	if !isPortLike(tokens[i]) {
+		return nil, negated, false
+	}
+	return []string{tokens[i]}, negated, true
+}
+
+// isPortLike reports whether a token is a port number or a port range.
+func isPortLike(s string) bool {
+	if s == "" {
+		return false
+	}
+	lo, hi, isRange := strings.Cut(s, "-")
+	if !isRange {
+		return allDigits(s)
+	}
+	return allDigits(lo) && allDigits(hi)
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// maxChainDepth bounds how far a firewall walk follows jumps between chains.
+// Real rulesets nest three or four deep; anything past this is a loop.
+const maxChainDepth = 16
+
+// iptablesVerdict are the built-in targets that decide a packet's fate.
+var iptablesVerdict = map[string]bool{
+	"ACCEPT": true, "DROP": true, "REJECT": true, "RETURN": true, "QUEUE": true,
+}
+
+// iptablesAnnotating are target extensions that mark or log a packet and let it
+// carry on down the same chain. They decide nothing, so the walk steps over
+// them instead of recording an unreadable jump.
+var iptablesAnnotating = map[string]bool{
+	"LOG": true, "NFLOG": true, "ULOG": true, "TRACE": true, "AUDIT": true,
+	"MARK": true, "CONNMARK": true, "SECMARK": true, "CONNSECMARK": true,
+	"TOS": true, "DSCP": true, "TTL": true, "HL": true, "TCPMSS": true,
+	"CLASSIFY": true, "NOTRACK": true, "CT": true, "SET": true, "TEE": true,
+	"RATEEST": true, "IDLETIMER": true, "HMARK": true, "SYNPROXY": true,
+}
+
 // ParseIPTables reads "iptables -S".
+//
+// It follows jumps. Every mainstream front end -- ufw, firewalld, Docker,
+// fail2ban -- leaves the INPUT policy at DROP and puts its accept rules in its
+// own chains, so a parser that reads only "-A INPUT" reports a port that ufw
+// explicitly opened as blocked.
 func ParseIPTables(text string, port int, proto string) FirewallStatus {
 	st := FirewallStatus{Tool: "iptables", Present: true}
 	if strings.Contains(text, "Permission denied") || strings.Contains(text, "must be root") {
@@ -388,60 +745,56 @@ func ParseIPTables(text string, port int, proto string) FirewallStatus {
 		st.Summary = "The iptables ruleset could not be read; run reachdoc as root to inspect it."
 		return st
 	}
-	var allowed, dropped bool
+
+	w := &iptablesWalk{
+		rules:   map[string][]string{},
+		chains:  map[string]bool{},
+		visited: map[string]bool{},
+		port:    port,
+		proto:   proto,
+	}
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
-		switch {
-		case strings.HasPrefix(line, "-P INPUT"):
-			st.Active = Yes
-			if strings.Contains(line, "DROP") || strings.Contains(line, "REJECT") {
-				st.DefaultInboundDeny = Yes
-			} else {
-				st.DefaultInboundDeny = No
-			}
-			continue
-		case !strings.HasPrefix(line, "-A INPUT"):
-			continue
-		}
-		st.Active = Yes
-		if !strings.Contains(line, "-p "+proto) {
-			continue
-		}
 		fields := strings.Fields(line)
-		var ports []string
-		for i, f := range fields {
-			if (f == "--dport" || f == "--dports" || f == "--destination-port") && i+1 < len(fields) {
-				ports = append(ports, strings.Split(fields[i+1], ",")...)
-			}
-		}
-		var match bool
-		for _, p := range ports {
-			if PortMatches(p, port, proto) {
-				match = true
-			}
-		}
-		if !match {
+		if len(fields) < 2 {
 			continue
 		}
-		switch {
-		case strings.Contains(line, "-j ACCEPT"):
-			allowed = true
-		case strings.Contains(line, "-j DROP"), strings.Contains(line, "-j REJECT"):
-			dropped = true
+		switch fields[0] {
+		case "-P", "--policy":
+			st.Active = Yes
+			w.chains[fields[1]] = true
+			if fields[1] == "INPUT" && len(fields) >= 3 {
+				if fields[2] == "DROP" || fields[2] == "REJECT" {
+					st.DefaultInboundDeny = Yes
+				} else {
+					st.DefaultInboundDeny = No
+				}
+			}
+		case "-N", "--new-chain":
+			st.Active = Yes
+			w.chains[fields[1]] = true
+		case "-A", "--append":
+			st.Active = Yes
+			w.chains[fields[1]] = true
+			w.rules[fields[1]] = append(w.rules[fields[1]], line)
 		}
 	}
+	w.walk("INPUT", 0)
 
 	switch {
-	case dropped && !allowed:
+	case w.dropped && !w.allowed:
 		st.PortAllowed = No
-		st.Summary = fmt.Sprintf("An iptables INPUT rule drops %d/%s.", port, proto)
-	case allowed:
+		st.Summary = fmt.Sprintf("An iptables rule reachable from INPUT drops %d/%s.", port, proto)
+	case w.allowed:
 		st.PortAllowed = Yes
-		st.Summary = fmt.Sprintf("An iptables INPUT rule accepts %d/%s.", port, proto)
+		st.Summary = fmt.Sprintf("An iptables rule reachable from INPUT accepts %d/%s.", port, proto)
+	case w.unresolved:
+		st.PortAllowed = Unknown
+		st.Summary = fmt.Sprintf("The iptables INPUT chain jumps to a target reachdoc could not follow, so whether %d/%s is accepted is not decidable from this ruleset.", port, proto)
 	case st.DefaultInboundDeny == Yes:
 		st.PortAllowed = No
-		st.Summary = fmt.Sprintf("The iptables INPUT policy is DROP and no rule accepts %d/%s.", port, proto)
+		st.Summary = fmt.Sprintf("The iptables INPUT policy is DROP and no rule in any chain it reaches accepts %d/%s.", port, proto)
 	case st.DefaultInboundDeny == No:
 		st.PortAllowed = Yes
 		st.Summary = "The iptables INPUT policy is ACCEPT and nothing blocks this port."
@@ -450,6 +803,147 @@ func ParseIPTables(text string, port int, proto string) FirewallStatus {
 		st.Summary = "The iptables ruleset could not be interpreted."
 	}
 	return st
+}
+
+// iptablesWalk follows INPUT and every user chain it jumps to.
+type iptablesWalk struct {
+	rules   map[string][]string // chain name -> its "-A" lines, in order
+	chains  map[string]bool     // every chain the dump declares
+	visited map[string]bool
+	port    int
+	proto   string
+
+	allowed    bool
+	dropped    bool
+	unresolved bool
+}
+
+func (w *iptablesWalk) walk(chain string, depth int) {
+	if depth > maxChainDepth {
+		w.unresolved = true
+		return
+	}
+	if w.visited[chain] {
+		return
+	}
+	w.visited[chain] = true
+
+	for _, line := range w.rules[chain] {
+		target := iptablesTarget(line)
+		if target == "" {
+			continue
+		}
+		scope := iptablesPortScope(line, w.port, w.proto)
+		switch {
+		case iptablesVerdict[target]:
+			if scope != scopeCovers {
+				continue
+			}
+			switch target {
+			case "ACCEPT":
+				w.allowed = true
+			case "DROP", "REJECT":
+				w.dropped = true
+			}
+		case iptablesAnnotating[target]:
+			// Marks or logs the packet; the chain carries on.
+		case w.chains[target]:
+			if scope == scopeExcludes {
+				continue // this jump cannot apply to the port being diagnosed
+			}
+			w.walk(target, depth+1)
+		default:
+			// A target extension reachdoc does not know. Saying "blocked" from
+			// a ruleset that was only partly understood is worse than saying so.
+			w.unresolved = true
+		}
+	}
+}
+
+// iptablesTarget returns the -j/-g target of a rule, or "".
+func iptablesTarget(line string) string {
+	fields := strings.Fields(line)
+	for i, f := range fields {
+		switch f {
+		case "-j", "--jump", "-g", "--goto":
+			if i+1 < len(fields) {
+				return fields[i+1]
+			}
+		}
+	}
+	return ""
+}
+
+// portScope says how a rule relates to the port being diagnosed.
+type portScope int
+
+const (
+	// scopeUnclear means the rule matches some traffic that may or may not
+	// include this port: an interface or connection-state rule, typically.
+	scopeUnclear portScope = iota
+	// scopeCovers means the rule certainly applies to this port.
+	scopeCovers
+	// scopeExcludes means the rule cannot apply to this port at all.
+	scopeExcludes
+)
+
+// iptablesPortScope decides whether one rule concerns port/proto.
+func iptablesPortScope(line string, port int, proto string) portScope {
+	fields := strings.Fields(line)
+	var (
+		namedProto string
+		inIface    string
+		dports     []string
+		negated    bool
+		sawDport   bool
+	)
+	for i, f := range fields {
+		switch f {
+		case "-p", "--protocol":
+			if i+1 < len(fields) {
+				namedProto = fields[i+1]
+			}
+		case "-i", "--in-interface":
+			if i+1 < len(fields) {
+				inIface = fields[i+1]
+			}
+		case "--dport", "--dports", "--destination-port", "--destination-ports":
+			if i+1 < len(fields) {
+				sawDport = true
+				if i > 0 && fields[i-1] == "!" {
+					negated = true
+				}
+				dports = append(dports, strings.Split(fields[i+1], ",")...)
+			}
+		}
+	}
+	if inIface == "lo" {
+		// Loopback-only rules say nothing about traffic from elsewhere.
+		return scopeExcludes
+	}
+	if namedProto != "" && !strings.EqualFold(namedProto, proto) {
+		return scopeExcludes
+	}
+	if sawDport {
+		match := false
+		for _, p := range dports {
+			if PortMatches(p, port, proto) {
+				match = true
+			}
+		}
+		if negated {
+			match = !match
+		}
+		if match {
+			return scopeCovers
+		}
+		return scopeExcludes
+	}
+	if strings.EqualFold(namedProto, proto) {
+		// "-p tcp -j ACCEPT" with no port match covers every TCP port.
+		return scopeCovers
+	}
+	return scopeUnclear
 }
 
 // ParsePF reads "pfctl -s info" and "pfctl -s rules".
@@ -483,11 +977,13 @@ func ParsePF(info, rules string, port int, proto string) FirewallStatus {
 			continue
 		}
 		if strings.Contains(line, "proto "+proto) || !strings.Contains(line, "proto ") {
-			if strings.Contains(line, "port = "+strconv.Itoa(port)) || strings.Contains(line, "port "+strconv.Itoa(port)) {
-				if isBlock {
-					blocked = true
-				} else {
-					passed = true
+			if match, aboutPorts := pfPortMatches(strings.Fields(line), port); aboutPorts {
+				if match {
+					if isBlock {
+						blocked = true
+					} else {
+						passed = true
+					}
 				}
 				continue
 			}
@@ -520,6 +1016,103 @@ func ParsePF(info, rules string, port int, proto string) FirewallStatus {
 		st.Summary = "pf state could not be determined."
 	}
 	return st
+}
+
+// pfPortMatches reads the destination-port operand of a pf rule.
+//
+// pfctl writes it as "port = N", "port N", "port != N", "port < N", "port N:M"
+// or "port N >< M". A substring test for "port N" matches every rule whose port
+// merely begins with those digits, which is how a rule about 8096 ends up being
+// reported as a rule about port 80.
+//
+// Only the destination port counts: pfctl prints "from ADDR port A to ADDR
+// port B", so anything before the last "to" is a source port.
+func pfPortMatches(fields []string, port int) (match, aboutPorts bool) {
+	start := 0
+	for i, f := range fields {
+		if f == "to" {
+			start = i + 1
+		}
+	}
+	for i := start; i < len(fields); i++ {
+		if fields[i] != "port" {
+			continue
+		}
+		rest := fields[i+1:]
+		op := "="
+		if len(rest) > 0 {
+			switch rest[0] {
+			case "=", "!=", "<", ">", "<=", ">=":
+				op, rest = rest[0], rest[1:]
+			}
+		}
+		if len(rest) == 0 {
+			continue
+		}
+		lo, hi, isRange := pfPortRange(rest[0])
+		if !isRange {
+			var ok bool
+			if lo, ok = pfPortNumber(rest[0]); !ok {
+				// "port { 22, 80 }" and other forms pfctl expands before it
+				// prints them; nothing to decide from here.
+				continue
+			}
+			hi = lo
+		}
+		aboutPorts = true
+		if isRange {
+			if port >= lo && port <= hi {
+				match = true
+			}
+			continue
+		}
+		// Two-operand range forms: "port 2000 >< 3000" (between, exclusive)
+		// and "port 2000 <> 3000" (outside, exclusive).
+		if len(rest) >= 3 && (rest[1] == "><" || rest[1] == "<>") {
+			high, ok := pfPortNumber(rest[2])
+			if !ok {
+				continue
+			}
+			inside := port > lo && port < high
+			if (rest[1] == "><" && inside) || (rest[1] == "<>" && !inside) {
+				match = true
+			}
+			continue
+		}
+		switch op {
+		case "=":
+			match = match || port == lo
+		case "!=":
+			match = match || port != lo
+		case "<":
+			match = match || port < lo
+		case "<=":
+			match = match || port <= lo
+		case ">":
+			match = match || port > lo
+		case ">=":
+			match = match || port >= lo
+		}
+	}
+	return match, aboutPorts
+}
+
+func pfPortNumber(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > 65535 {
+		return 0, false
+	}
+	return n, true
+}
+
+func pfPortRange(s string) (lo, hi int, ok bool) {
+	l, h, isRange := strings.Cut(s, ":")
+	if !isRange {
+		return 0, 0, false
+	}
+	lo, okLo := pfPortNumber(l)
+	hi, okHi := pfPortNumber(h)
+	return lo, hi, okLo && okHi
 }
 
 // ParseMacAppFirewall reads
