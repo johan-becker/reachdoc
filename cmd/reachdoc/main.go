@@ -39,6 +39,7 @@ type options struct {
 	target          string
 	port            int
 	timeout         time.Duration
+	watch           time.Duration
 	asJSON          bool
 	fixScript       bool
 	verbose         bool
@@ -102,6 +103,12 @@ func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	if opts.watch > 0 {
+		ticker := time.NewTicker(opts.watch)
+		defer ticker.Stop()
+		return watchLoop(ctx, stdout, opts, newEnv, ticker.C, time.Now)
+	}
+
 	started := time.Now()
 	results := checks.Run(ctx, env, checks.Chain())
 	doc := report.Build(env.Target, results, started, time.Since(started))
@@ -135,6 +142,12 @@ func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
 	}
 	return doc.ExitCode
 }
+
+// minWatchInterval is the shortest --watch interval reachdoc accepts. A whole
+// chain takes seconds when something times out, and comparing a run against
+// one that has not finished produces transitions that are an artefact of the
+// interval rather than of the network.
+const minWatchInterval = 5 * time.Second
 
 const usage = `reachdoc walks the whole path from your service to the public internet, in
 order, and names the first thing that is actually broken.
@@ -179,6 +192,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 
 	fs.IntVar(&opts.port, "port", 0, "TCP `port` to diagnose, overriding any port in TARGET")
 	fs.DurationVar(&opts.timeout, "timeout", 5*time.Second, "`budget` for each individual network operation")
+	fs.DurationVar(&opts.watch, "watch", 0, "re-run the whole chain every `interval` and print only the transitions, for a problem that comes and goes (e.g. --watch 30s)")
 	fs.BoolVar(&opts.asJSON, "json", false, "write the report as JSON with a stable schema")
 	fs.BoolVar(&opts.fixScript, "fix-script", false, "print the remediation as a commented shell script instead of the report; reachdoc never runs it")
 	fs.BoolVar(&opts.verbose, "verbose", false, "show the supporting detail of checks that passed too")
@@ -252,6 +266,14 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	}
 	if opts.asJSON && opts.fixScript {
 		return nil, errors.New("--json and --fix-script write different things to the same stream; pick one")
+	}
+	if opts.watch != 0 {
+		if opts.watch < minWatchInterval {
+			return nil, fmt.Errorf("--watch %s is shorter than the %s minimum: a chain that has not finished cannot be compared with the one before it", opts.watch, minWatchInterval)
+		}
+		if opts.asJSON || opts.fixScript {
+			return nil, errors.New("--watch prints transitions as they happen, which --json and --fix-script cannot; pick one")
+		}
 	}
 	if opts.external && strings.TrimSpace(opts.externalProber) == "" {
 		return nil, errors.New("--external needs --external-prober=URL: reachdoc will not send your address and port to a service it picked for you.\n  " + netprobe.ProbeContract)
