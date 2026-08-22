@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/johan-becker/reachdoc/internal/checks"
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -175,13 +176,20 @@ func summaryOf(doc report.Document) string {
 
 // oneLine flattens and shortens text so that a transition stays one line, and
 // strips the control characters a remote name could carry into it.
+//
+// The cut is on a rune boundary. sanitise replaces every control character
+// with U+FFFD, which is three bytes, and a certificate subject or an IDN
+// brings its own multi-byte runes: slicing the string by byte splits one of
+// them in half and emits invalid UTF-8 into a log that runs unattended for
+// hours. Counting runes is also what makes the column limit mean columns.
 func oneLine(text string) string {
 	flat := strings.Join(strings.Fields(sanitise(text)), " ")
 	const limit = 96
-	if len(flat) <= limit {
+	if utf8.RuneCountInString(flat) <= limit {
 		return flat
 	}
-	return flat[:limit-3] + "..."
+	runes := []rune(flat)
+	return string(runes[:limit-3]) + "..."
 }
 
 // sanitise removes control characters from text that arrived over the network.

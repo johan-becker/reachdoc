@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/johan-becker/reachdoc/internal/checks"
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -252,5 +253,31 @@ func TestWatchStopsRatherThanRepeatingAPermanentError(t *testing.T) {
 	}
 	if n := strings.Count(out.String(), "no endpoint reported an IPv6 address"); n != 1 {
 		t.Errorf("the error was printed %d times, want once", n)
+	}
+}
+
+// A watch is a log that runs unattended for hours, and the text in it comes
+// from the network: certificate subjects, internationalised names, an external
+// prober's answer. Cutting the line by byte splits a multi-byte rune in half
+// and writes invalid UTF-8 into the scrollback.
+func TestOneLineCutsOnARuneBoundary(t *testing.T) {
+	// Ninety-six runes of three bytes each: the cut lands mid-rune unless it
+	// counts runes.
+	got := oneLine(strings.Repeat("ä", 200))
+
+	if !utf8.ValidString(got) {
+		t.Fatalf("oneLine produced invalid UTF-8: %q", got)
+	}
+	if n := utf8.RuneCountInString(got); n != 96 {
+		t.Errorf("oneLine returned %d runes, want the 96 column limit counted in runes", n)
+	}
+	if !strings.HasSuffix(got, "...") {
+		t.Errorf("a truncated line has to say so: %q", got)
+	}
+
+	// The control characters sanitise replaces are three bytes each too.
+	replaced := oneLine(strings.Repeat("a\x01", 200))
+	if !utf8.ValidString(replaced) {
+		t.Errorf("a sanitised line was cut mid-rune: %q", replaced)
 	}
 }
