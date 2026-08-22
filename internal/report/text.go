@@ -103,13 +103,13 @@ func (p *printer) result(res checks.Result, verbose bool) {
 	}
 
 	head := fmt.Sprintf(" %s  %s", p.paint(color, glyph), p.paint(ansiBold, padded))
-	summary := wrap(res.Summary, p.width-titleColumn-5)
+	summary := wrap(res.Summary, p.width-titleColumn-4)
 	for i, chunk := range summary {
 		if i == 0 {
 			p.line(head + chunk)
 			continue
 		}
-		p.line(strings.Repeat(" ", titleColumn+5) + chunk)
+		p.line(strings.Repeat(" ", titleColumn+4) + chunk)
 	}
 	if len(summary) == 0 {
 		p.line(head)
@@ -126,8 +126,22 @@ func (p *printer) result(res checks.Result, verbose bool) {
 	}
 	if len(res.Fix) > 0 && res.Status != checks.StatusPass {
 		p.line(indent + p.paint(ansiBold, "fix"))
-		for i, f := range res.Fix {
-			p.wrapped(indent+"  ", fmt.Sprintf("%d. %s", i+1, f), "")
+		p.numbered(indent+"  ", res.Fix)
+	}
+}
+
+// numbered prints a list where wrapped lines hang under the text rather than
+// under the number, so a long command stays visually one item.
+func (p *printer) numbered(prefix string, items []string) {
+	for i, item := range items {
+		label := fmt.Sprintf("%d. ", i+1)
+		hang := strings.Repeat(" ", len(label))
+		for j, chunk := range wrap(item, p.width-len(prefix)-len(label)) {
+			if j == 0 {
+				p.line(prefix + label + chunk)
+				continue
+			}
+			p.line(prefix + hang + chunk)
 		}
 	}
 }
@@ -157,15 +171,7 @@ func (p *printer) verdict(v Verdict) {
 	if len(v.Fix) > 0 {
 		p.line("")
 		p.line("  " + p.paint(ansiBold, "What to do"))
-		for i, f := range v.Fix {
-			for j, chunk := range wrap(fmt.Sprintf("%d. %s", i+1, f), p.width-6) {
-				if j == 0 {
-					p.line("    " + chunk)
-					continue
-				}
-				p.line("       " + chunk)
-			}
-		}
+		p.numbered("    ", v.Fix)
 	}
 }
 

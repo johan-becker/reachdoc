@@ -1,0 +1,389 @@
+// Command reachdoc answers the question "why can't anyone reach my
+// self-hosted service?" by walking the whole path from the process on this
+// machine to the public internet, in order, and naming the first thing that is
+// actually broken.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/johan-becker/reachdoc/internal/checks"
+	"github.com/johan-becker/reachdoc/internal/netprobe"
+	"github.com/johan-becker/reachdoc/internal/report"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, newSystemEnv))
+}
+
+// envFactory builds the environment the chain runs against. Production wires
+// the real implementations; the tests wire fakes, which is how the whole
+// command is exercised without a network.
+type envFactory func(*options) (*checks.Env, error)
+
+// options is the parsed command line.
+type options struct {
+	target          string
+	port            int
+	timeout         time.Duration
+	asJSON          bool
+	verbose         bool
+	continueOnFail  bool
+	external        bool
+	externalProber  string
+	resolver        string
+	compareResolver string
+	wanIP           netip.Addr
+	publicV4        netip.Addr
+	publicV6        netip.Addr
+	color           string
+	showVersion     bool
+
+	parsedTarget checks.Target
+}
+
+func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
+	opts, err := parseArgs(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return report.ExitOK
+		}
+		fmt.Fprintf(stderr, "reachdoc: %v\n", err)
+		fmt.Fprintln(stderr, "Run 'reachdoc --help' for usage.")
+		return report.ExitUsage
+	}
+	if opts.showVersion {
+		fmt.Fprintf(stdout, "reachdoc %s\n", netprobe.Version)
+		return report.ExitOK
+	}
+
+	env, err := newEnv(opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "reachdoc: %v\n", err)
+		return report.ExitUsage
+	}
+
+	// Ctrl-C stops the run rather than killing it, so the report of whatever
+	// already completed is still printed.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	started := time.Now()
+	results := checks.Run(ctx, env, checks.Chain())
+	doc := report.Build(env.Target, results, started, time.Since(started))
+
+	if opts.asJSON {
+		if err := report.WriteJSON(stdout, doc); err != nil {
+			fmt.Fprintf(stderr, "reachdoc: writing the report: %v\n", err)
+			return report.ExitFail
+		}
+		return doc.ExitCode
+	}
+	if err := report.WriteText(stdout, doc, report.Options{
+		Color:   useColor(opts.color, stdout),
+		Verbose: opts.verbose,
+	}); err != nil {
+		fmt.Fprintf(stderr, "reachdoc: writing the report: %v\n", err)
+		return report.ExitFail
+	}
+	return doc.ExitCode
+}
+
+const usage = `reachdoc walks the whole path from your service to the public internet, in
+order, and names the first thing that is actually broken.
+
+Usage:
+  reachdoc [flags] TARGET
+
+TARGET is a host name, a host:port or a URL:
+  reachdoc media.example.com:8096
+  reachdoc https://media.example.com
+  reachdoc --port 22 192.168.1.50
+
+Flags:
+`
+
+const epilogue = `
+Exit codes:
+  0  nothing reachdoc can check is wrong
+  1  a check failed
+  2  warnings only
+  3  reachdoc was invoked wrongly and nothing ran
+
+What leaves this machine:
+  By default reachdoc asks a public endpoint what your address looks like from
+  outside, and asks one public DNS server for a second opinion on the name.
+  Pass --public-ip and --compare-resolver=off to do neither.
+  --external is the only flag that tells a third party about your port, and it
+  is off unless you both ask for it and name the prober.
+`
+
+func parseArgs(args []string, stderr io.Writer) (*options, error) {
+	opts := &options{}
+	var wanIP, publicIP string
+
+	fs := flag.NewFlagSet("reachdoc", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		fs.PrintDefaults()
+		fmt.Fprint(stderr, epilogue)
+	}
+
+	fs.IntVar(&opts.port, "port", 0, "TCP `port` to diagnose, overriding any port in TARGET")
+	fs.DurationVar(&opts.timeout, "timeout", 5*time.Second, "`budget` for each individual network operation")
+	fs.BoolVar(&opts.asJSON, "json", false, "write the report as JSON with a stable schema")
+	fs.BoolVar(&opts.verbose, "verbose", false, "show the supporting detail of checks that passed too")
+	fs.BoolVar(&opts.continueOnFail, "continue", false, "run every check instead of stopping at the first failure")
+	fs.BoolVar(&opts.external, "external", false, "ask an external prober to connect to the port from outside (needs --external-prober)")
+	fs.StringVar(&opts.externalProber, "external-prober", "", "`URL` of the port prober to ask; it receives your address and the port and nothing else")
+	fs.StringVar(&opts.resolver, "resolver", "", "resolve through this DNS `server` (host[:port]) instead of the system resolver")
+	fs.StringVar(&opts.compareResolver, "compare-resolver", "1.1.1.1:53", "DNS `server` for a second opinion, to spot split-horizon setups; \"off\" disables it")
+	fs.StringVar(&wanIP, "wan-ip", "", "the WAN `address` from your router's status page; the only way to tell double NAT from carrier-grade NAT")
+	fs.StringVar(&publicIP, "public-ip", "", "your public `address`(es), comma separated, instead of discovering them")
+	fs.StringVar(&opts.color, "color", "auto", "colourise the report: `auto`, always or never")
+	fs.BoolVar(&opts.showVersion, "version", false, "print the version and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	if opts.showVersion {
+		return opts, nil
+	}
+
+	switch fs.NArg() {
+	case 0:
+		fs.Usage()
+		return nil, errors.New("no target given")
+	case 1:
+		opts.target = fs.Arg(0)
+	default:
+		return nil, fmt.Errorf("one target at a time, got %d: %s", fs.NArg(), strings.Join(fs.Args(), " "))
+	}
+
+	if opts.timeout <= 0 {
+		return nil, fmt.Errorf("--timeout must be positive, got %s", opts.timeout)
+	}
+	if opts.port < 0 || opts.port > 65535 {
+		return nil, fmt.Errorf("--port %d is out of range 1-65535", opts.port)
+	}
+	switch opts.color {
+	case "auto", "always", "never":
+	default:
+		return nil, fmt.Errorf("--color must be auto, always or never, got %q", opts.color)
+	}
+	if opts.external && strings.TrimSpace(opts.externalProber) == "" {
+		return nil, errors.New("--external needs --external-prober=URL: reachdoc will not send your address and port to a service it picked for you.\n  " + netprobe.ProbeContract)
+	}
+
+	var err error
+	if opts.parsedTarget, err = checks.ParseTarget(opts.target, opts.port); err != nil {
+		return nil, err
+	}
+	if wanIP != "" {
+		if opts.wanIP, err = netip.ParseAddr(strings.TrimSpace(wanIP)); err != nil {
+			return nil, fmt.Errorf("--wan-ip: %w", err)
+		}
+	}
+	if publicIP != "" {
+		if opts.publicV4, opts.publicV6, err = parsePublicIPs(publicIP); err != nil {
+			return nil, err
+		}
+	}
+	return opts, nil
+}
+
+// parsePublicIPs reads the comma-separated argument of --public-ip and sorts
+// the addresses into their families.
+func parsePublicIPs(raw string) (v4, v6 netip.Addr, err error) {
+	for _, field := range strings.Split(raw, ",") {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		addr, perr := netip.ParseAddr(field)
+		if perr != nil {
+			return v4, v6, fmt.Errorf("--public-ip: %w", perr)
+		}
+		addr = addr.Unmap()
+		if addr.Is4() {
+			v4 = addr
+		} else {
+			v6 = addr
+		}
+	}
+	if !v4.IsValid() && !v6.IsValid() {
+		return v4, v6, errors.New("--public-ip: no address given")
+	}
+	return v4, v6, nil
+}
+
+// newSystemEnv wires the real implementations. It performs no I/O: everything
+// here is a constructor, so a wiring mistake shows up as a nil interface rather
+// than as a hung command.
+func newSystemEnv(opts *options) (*checks.Env, error) {
+	dialer := netprobe.NewSystemDialer()
+	commander := boundedCommander{Commander: netprobe.ExecCommander{}, timeout: netprobe.DefaultCommandTimeout}
+
+	env := &checks.Env{
+		Target:         opts.parsedTarget,
+		Timeout:        opts.timeout,
+		ContinueOnFail: opts.continueOnFail,
+		External:       opts.external,
+		WANHint:        opts.wanIP,
+		GOOS:           runtime.GOOS,
+		Now:            time.Now,
+		Dialer:         dialer,
+		HTTP:           newHTTPClient(opts.timeout),
+		Interfaces:     netprobe.SystemInterfaces{},
+		Listeners:      netprobe.NewSystemListeners(commander),
+		Firewall:       netprobe.NewSystemFirewall(commander),
+		Gateways:       netprobe.NewSystemGateways(commander),
+		Egress:         netprobe.SystemEgress{},
+		TLS:            netprobe.NewSystemTLS(dialer, opts.timeout),
+		State:          checks.NewState(),
+	}
+
+	primary, err := resolverFor(opts.resolver, opts.timeout)
+	if err != nil {
+		return nil, err
+	}
+	env.Resolver = primary
+
+	compare, err := compareResolverFor(opts.compareResolver, primary, opts.timeout)
+	if err != nil {
+		return nil, err
+	}
+	env.CompareResolver = compare
+
+	env.PublicIP = publicIPFor(opts)
+	if opts.external {
+		env.ExternalProber = netprobe.NewHTTPExternalProber(opts.externalProber, opts.timeout)
+	}
+	return env, nil
+}
+
+func resolverFor(server string, timeout time.Duration) (netprobe.Resolver, error) {
+	if strings.TrimSpace(server) == "" {
+		return netprobe.SystemResolver{}, nil
+	}
+	addr, err := withDefaultPort(server, "53")
+	if err != nil {
+		return nil, fmt.Errorf("--resolver: %w", err)
+	}
+	return netprobe.NewWireResolver(addr, timeout), nil
+}
+
+func compareResolverFor(server string, primary netprobe.Resolver, timeout time.Duration) (netprobe.Resolver, error) {
+	server = strings.TrimSpace(server)
+	switch strings.ToLower(server) {
+	case "", "off", "none", "no":
+		return nil, nil
+	}
+	addr, err := withDefaultPort(server, "53")
+	if err != nil {
+		return nil, fmt.Errorf("--compare-resolver: %w", err)
+	}
+	if primary != nil && primary.Name() == addr {
+		// Asking the same server twice cannot reveal a split view.
+		return nil, nil
+	}
+	return netprobe.NewWireResolver(addr, timeout), nil
+}
+
+func publicIPFor(opts *options) netprobe.PublicIPDiscoverer {
+	discovered := netprobe.NewHTTPPublicIP(opts.timeout)
+	if !opts.publicV4.IsValid() && !opts.publicV6.IsValid() {
+		return discovered
+	}
+	// A supplied address wins; the other family is still discovered.
+	return netprobe.FallbackPublicIP{
+		netprobe.StaticPublicIP{V4: opts.publicV4, V6: opts.publicV6},
+		discovered,
+	}
+}
+
+// newHTTPClient returns a client that does not follow redirects, because
+// reachdoc follows them itself in order to report the whole chain.
+func newHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout * 2,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// boundedCommander stops a local command that never returns from consuming the
+// whole check's budget.
+type boundedCommander struct {
+	netprobe.Commander
+	timeout time.Duration
+}
+
+func (b boundedCommander) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, b.timeout)
+	defer cancel()
+	return b.Commander.Run(ctx, name, args...)
+}
+
+func withDefaultPort(server, port string) (string, error) {
+	server = strings.TrimSpace(server)
+	if server == "" {
+		return "", errors.New("no server given")
+	}
+	if addr, err := netip.ParseAddr(server); err == nil {
+		return net.JoinHostPort(addr.String(), port), nil
+	}
+	host, givenPort, err := net.SplitHostPort(server)
+	if err == nil {
+		if _, cerr := strconv.Atoi(givenPort); cerr != nil {
+			return "", fmt.Errorf("invalid port %q in %q", givenPort, server)
+		}
+		return net.JoinHostPort(host, givenPort), nil
+	}
+	var addrErr *net.AddrError
+	if errors.As(err, &addrErr) && addrErr.Err == "missing port in address" {
+		return net.JoinHostPort(strings.Trim(server, "[]"), port), nil
+	}
+	return "", err
+}
+
+// useColor decides whether to emit ANSI sequences. NO_COLOR is honoured
+// because it is the convention every other tool follows.
+func useColor(mode string, out io.Writer) bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	switch mode {
+	case "always":
+		return true
+	case "never":
+		return false
+	default:
+		return isTerminal(out)
+	}
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
