@@ -71,7 +71,7 @@ func runHairpin(ctx context.Context, env *Env) Result {
 		res = res.withDetail("An external prober reached this port from the internet during this run, so the port forward is correct and nothing is blocking it. Only the loopback path is missing.")
 		res.Fix = []string{
 			"Nothing is broken for your visitors. Do not change the port forward.",
-			fmt.Sprintf("To make the name work at home as well, give your LAN a split-horizon answer: point %s at %s in the router's DNS, in Pi-hole, in dnsmasq, or in /etc/hosts on the machines that need it.", env.Target.Host, internalTarget(env)),
+			splitHorizonFix(env, port),
 			"Some routers call the missing feature NAT loopback, hairpin NAT or reflection, and can turn it on. Most consumer routers cannot.",
 		}
 	default:
@@ -79,9 +79,26 @@ func runHairpin(ctx context.Context, env *Env) Result {
 		res = res.withDetail("Those two look identical from inside the network and have opposite fixes, and no test run on this side of the router can tell them apart.")
 		res.Fix = []string{
 			"Settle it from outside: open the service from a phone on mobile data with Wi-Fi turned off, or run reachdoc again with --external and --external-prober=URL.",
-			"If it works from outside, the forward is fine and this is only missing NAT loopback: point the name at the LAN address for clients on this network (router DNS, Pi-hole, dnsmasq or /etc/hosts).",
+			"If it works from outside, the forward is fine and this is only missing NAT loopback. " + splitHorizonFix(env, port),
 			fmt.Sprintf("If it fails from outside too, the forward is the problem: external TCP %d -> %s port %d on the router.", port, internalTarget(env), port),
 		}
 	}
 	return res
+}
+
+// splitHorizonFix is what clients on this LAN should be told to do when the
+// router will not turn a packet around.
+//
+// A name can be answered differently inside the LAN than outside it. An
+// address cannot: there is nothing to point anywhere, and telling somebody to
+// "point 192.168.1.25 at 192.168.1.25 in the router's DNS" is a report
+// contradicting itself four lines after it has said "the target is an address,
+// so no name has to resolve".
+func splitHorizonFix(env *Env, port int) string {
+	if env.Target.IsIP() {
+		return fmt.Sprintf("Clients on this LAN should connect to %s directly; only the public address needs the router to turn a packet around.",
+			hostPort(internalTarget(env), port))
+	}
+	return fmt.Sprintf("To make the name work at home as well, give your LAN a split-horizon answer: point %s at %s in the router's DNS, in Pi-hole, in dnsmasq, or in /etc/hosts on the machines that need it.",
+		env.Target.Host, internalTarget(env))
 }

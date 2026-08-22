@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -128,4 +129,34 @@ func TestHairpinDialsThePublicAddress(t *testing.T) {
 	if len(attempts) != 1 || attempts[0] != "tcp4 45.83.12.9:8096" {
 		t.Errorf("dial attempts = %v, want one to tcp4 45.83.12.9:8096", attempts)
 	}
+}
+
+// The same report says four steps later that "the target is the address
+// 192.168.1.25, so no name has to resolve". Telling the reader to point that
+// address at another address in the router's DNS is the report contradicting
+// itself, and there is nothing there to point.
+func TestHairpinDoesNotAdviseSplitHorizonForAnAddressLiteral(t *testing.T) {
+	env := hairpinEnv(t, netprobe.OutcomeTimeout)
+	env.Target = testEnv(t, "tcp://192.168.1.50:8096").Target
+	env.State.ExternalPort = netprobe.Yes
+
+	got := runHairpin(context.Background(), env)
+
+	wantStatus(t, got, StatusWarn)
+	for _, fix := range got.Fix {
+		if strings.Contains(strings.ToLower(fix), "split-horizon") || strings.Contains(fix, "in the router's DNS") {
+			t.Errorf("an address literal was given a DNS answer to publish: %q", fix)
+		}
+	}
+	wantMentions(t, got, "connect to 192.168.1.50:8096 directly")
+}
+
+// A name is the case the advice was written for, and it has to survive.
+func TestHairpinStillAdvisesSplitHorizonForAName(t *testing.T) {
+	env := hairpinEnv(t, netprobe.OutcomeTimeout)
+	env.State.ExternalPort = netprobe.Yes
+
+	got := runHairpin(context.Background(), env)
+
+	wantMentions(t, got, "split-horizon", "point media.example.com at 192.168.1.50")
 }
