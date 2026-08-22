@@ -11,6 +11,12 @@ this machine out to the public internet and back in through DNS, TLS and HTTP, s
 at the first step that is actually broken, and prints one verdict with the command
 that fixes it.
 
+It also names the service it is diagnosing (`--preset nextcloud`), writes the
+remediation out as a script it will never run (`--fix-script`), watches for a problem
+that comes and goes (`--watch 30s`), and teaches the check behind any verdict at length
+(`--explain path_mtu`). One line for cron is `--quiet`; the whole run for a script is
+`--json`, with a schema documented [below](#json).
+
 I wrote it after spending an evening on a port forward that could never have worked,
 because the line had quietly been moved behind carrier-grade NAT. It is a single Go
 binary that depends on nothing but the standard library.
@@ -37,9 +43,14 @@ MOST LIKELY CAUSE
 ```
 
 The most common causes it was built to name, in the order they occur: a loopback-only
-bind, a host firewall that never got a rule, a missing port forward, carrier-grade NAT,
-a stale DNS record, an expired certificate, and an AAAA record pointing into an IPv6
-network that has no route.
+bind, a host firewall that never got a rule, an IPv6 firewall nobody wrote, a port
+forward pointing at the machine that used to hold this DHCP lease, carrier-grade NAT, a
+router that will not turn a packet around from inside its own LAN, a path MTU black hole
+that lets small pages load and hangs large ones, a stale DNS record, a name that is
+really a CDN's, an expired certificate, and an AAAA record pointing into an IPv6 network
+that has no route. Section 4 is the carrier-grade NAT case in full; [section
+6](#6-four-failures-that-look-like-something-else) is the four that look like something
+else entirely.
 
 ## 2. Install
 
@@ -65,9 +76,10 @@ Linux, macOS and Windows.
 
 **Run it on the machine that serves the service.** reachdoc reads local sockets, the
 local firewall and the local routing table. Pointed at an IP address that is not one of
-this machine's own, every step that reads local state — the listening socket, the
-firewall, the LAN address, the IPv6 situation — skips itself and says so, and the steps
-that can still tell the truth from here (DNS, TLS, HTTP) run as usual. That is
+this machine's own, every step that reads local state — the listening socket, both
+firewalls, the LAN address, the packet size, the NAT situation, the router's port
+mappings, the public address and the IPv6 situation — skips itself and says so, and the
+steps that can still tell the truth from here (DNS, TLS, HTTP) run as usual. That is
 deliberate: those local answers would be about the wrong machine.
 
 ## 3. A real run
@@ -78,14 +90,13 @@ verbatim:
 
 ```console
 $ reachdoc http://127.0.0.1:8096
-
-reachdoc 0.1.0  https://github.com/johan-becker/reachdoc
+reachdoc 0.2.0  https://github.com/johan-becker/reachdoc
 Diagnosing http://127.0.0.1:8096/
 
  -  Service preset              No service preset was named.
  x  Local listener              Port 8096 is bound to loopback only, so nothing outside this
                                 machine can reach it.
-        Found: 127.0.0.1:8096 (Python, pid 59282)
+        Found: 127.0.0.1:8096 (Python, pid 64914)
         A socket bound to 127.0.0.1 or ::1 accepts connections from this machine and from
         nothing else: not from another machine on your LAN, and not from the internet.
         This is the most common self-hosting mistake by a wide margin. No port forward, firewall
@@ -151,7 +162,7 @@ UPnP, a different router or a firewall rule is wasted. Most guides never mention
 and the router's status page shows the address without a word of explanation.
 
 reachdoc detects it from three angles: the WAN address you hand it, this host's own
-egress address, and the address a public endpoint echoes back. Step 6 of a run where
+egress address, and the address a public endpoint echoes back. Step 8 of a run where
 the WAN address was supplied with `--wan-ip` — the exact command is under the
 transcript, because it matters here:
 
@@ -241,6 +252,27 @@ reachdoc --preset jellyfin media.example.com      # 8096, http, and the publishe
 reachdoc --list-presets                           # all of them
 ```
 
+```console
+$ reachdoc --list-presets
+reachdoc knows these services. Name one with --preset.
+
+  gitea            3000, 22          http   Gitea or Forgejo, where the web port and the SSH port are two separate problems
+                   also known as forgejo
+  home-assistant   8123              http   Home Assistant, which is unusually strict about what is in front of it
+                   also known as homeassistant, hass
+  immich           2283              http   Immich photo library, served from one container port
+  jellyfin         8096, 8920        http   Jellyfin media server: 8096 plain HTTP, 8920 its own HTTPS
+  minecraft        25565             tcp    Minecraft: Java Edition, TCP 25565
+  nextcloud        443, 80           https  Nextcloud, usually behind a reverse proxy that terminates TLS
+  plex             32400             http   Plex Media Server, which has its own opinion about remote access
+  vaultwarden      443, 80, 8080     https  Vaultwarden, which browsers refuse to run outside a secure context
+                   also known as bitwarden
+
+Each one knows its default ports and the failures peculiar to it: the
+configuration mistakes that answer the packet and refuse the request.
+--preset-file FILE adds your own, and overrides a built-in of the same name.
+```
+
 | `--preset` | Ports | What it knows |
 | --- | --- | --- |
 | `nextcloud` | 443, 80 | `trusted_domains` — an unlisted Host header gets "Access through untrusted domain" instead of the login page. `overwriteprotocol`, `trusted_proxies`. |
@@ -279,7 +311,221 @@ own configuration is the last suspect standing.
 
 A preset with no `gotchas` is rejected: knowing a port number is not worth a flag.
 
-## 6. How it works
+## 6. Four failures that look like something else
+
+Section 4 is one check written out in full, because carrier-grade NAT is the one that
+wastes a whole evening. These four waste the next four, and they share a shape:
+something *works*. The port answers. The page loads. The certificate is valid. And the
+service is still broken, for a reason no single-purpose tool reports, because each of
+them lives in a part of the path nobody thinks to look at.
+
+Every transcript below is verbatim, from a run on the machine this page was written on.
+`--public-ip 203.0.113.10` stands in for a real public address throughout, so that this
+README does not contain mine.
+
+### 6.1 The port forward you cannot see (step 9)
+
+A port forward is configured once and invisible afterwards. It lives in the router, not
+on the host, and nothing on the host can be asked about it — which is why "check your
+port forward" is such useless advice. You already looked. It looked right.
+
+Step 9 asks the router itself, over the three protocols routers implement for exactly
+this purpose: UPnP IGD (an SSDP `M-SEARCH`, then the device description, then SOAP),
+NAT-PMP (RFC 6886) and PCP (RFC 6887). Eight answers are worth telling apart, and the
+step tells them apart:
+
+| What it reports | What it means |
+| --- | --- |
+| `The router forwards TCP port 8096 to this host.` | the forward exists and points here; the cause is somewhere else |
+| `The router forwards TCP port 8096 to 192.168.1.42, which is not this machine.` | the DHCP lease moved and the forward did not — the second most common cause of this whole problem |
+| `The router forwards external TCP port 8096 to internal port 80, not 8096.` | the ports are paired wrongly, which from outside looks exactly like no forward at all |
+| `The router holds a mapping for TCP port 8096 but has it disabled.` | it exists, and it is switched off |
+| `The router offers automatic port mapping and holds no mapping for TCP port 8096.` | the fixable case: the router will make one when something asks |
+| `The router speaks automatic port mapping but has it switched off, so nothing can open a port by asking.` | the feature is disabled in the router's own settings |
+| `The router answers automatic port mapping, but cannot say whether this port is forwarded.` | it answered, and its mapping table could not be read |
+| `No automatic port-mapping protocol answered on this network.` | nothing to read here, which says nothing about a static forward |
+
+This network gives the last of those:
+
+```console
+$ reachdoc --preset jellyfin --wan-ip 203.0.113.10 --public-ip 203.0.113.10 --compare-resolver=off 192.168.1.25
+ !  Automatic port mapping      No automatic port-mapping protocol answered on this network.
+        nat-pmp: no answer.
+        The gateway did not answer NAT-PMP.
+        no answer from 192.168.1.1:5351
+        pcp: no answer.
+        The gateway did not answer PCP.
+        no answer from 192.168.1.1:5351
+        Nothing replied to NAT-PMP, PCP or UPnP. Many routers ship with all three off, and some
+        networks -- student residences, offices, hotels -- deliberately do not offer them.
+        This says nothing about whether a forward exists: a static one configured by hand works
+        perfectly well without any of these protocols.
+```
+
+(The two `fix` lines that follow in the real output are cut from that block, because
+they name the LAN address of the machine it ran on.)
+
+**It asks; it never tells.** `GetExternalIPAddress` and `GetSpecificPortMappingEntry`,
+NAT-PMP's external-address request, PCP's `ANNOUNCE` with a zero lifetime — every
+operation reachdoc issues is a read, and there is no code path to `AddPortMapping` at
+all. A NAT-PMP mapping request differs from an address request by two bytes, so a test
+inspects every datagram and every `SOAPAction` that leaves the process and fails the
+build if one of them would change the router.
+
+### 6.2 The packet that is too big (step 7)
+
+This one does not look like a network failure at all. TCP connects. The handshake
+completes. Small pages load. A photo will not, a download stalls at zero, and a page
+with a long list spins forever. Every tool reports the service as up, and by every
+measure they take, it is.
+
+The mechanism is a link on the path that carries smaller packets than the sender
+assumes, and a firewall somewhere that swallows the ICMP which would have said so.
+Step 7 does not measure the path MTU — measuring means don't-fragment probes and a raw
+socket, which this program deliberately does not have. It reads the two numbers the
+kernel already holds: the MTU of the interface packets leave by, and any smaller MTU
+path MTU discovery has already cached for the route. The second is evidence rather than
+inference, because the kernel only writes one down after something has already sent a
+packet that was too big.
+
+`--verbose` prints the whole of a passing step, including the paragraph the check exists
+to deliver:
+
+```console
+$ reachdoc --continue --verbose --resolver 1.1.1.1 --compare-resolver=off --public-ip 203.0.113.10 https://www.microsoft.com
+ +  Path MTU and MSS            The link out of this host carries full-size 1500 byte packets,
+                                implying a TCP MSS of 1460.
+        Packets leave by en0, whose MTU is 1500 bytes.
+        The routing table reports an MTU of 1500 for the route to the internet (route -n get
+        192.0.2.1).
+        A 1500 byte MTU implies a TCP MSS of 1460 over IPv4 and 1440 over IPv6.
+        That is an ordinary ethernet link.
+        This host also has utun0 at 1380 bytes, utun3 at 1000 bytes and utun4 at 1280 bytes.
+        Traffic routed through one of those carries a smaller MTU than the figure above.
+        Nothing on this host reduces the packet size. That does not rule out a smaller link
+        further along -- a PPPoE router two hops away is invisible from here -- and the symptom
+        to watch for is a service that connects, answers small requests, and hangs on large
+        ones.
+        The failure this causes does not look like a network failure. TCP connects, small pages
+        load, and any response bigger than one segment stops dead: a large photo, a file
+        download, a page with a long list. The too-big packet should come back as an ICMP
+        "fragmentation needed", and a firewall that blocks all ICMP swallows it, so the sender
+        never finds out and retransmits the same packet until the connection times out. That is
+        a path MTU black hole.
+```
+
+1492 is named as PPPoE, 1480 as a 6in4 tunnel, 1472 as GRE and 1420 as WireGuard,
+because "1492" means "PPPoE" to about one reader in fifty. Below 1500 the step warns and
+prints the remedy: an MSS clamp on the router that owns the small link — `sudo iptables
+-t mangle -A FORWARD -p tcp --syn -j TCPMSS --clamp-mss-to-pmtu`, or the `nft`
+equivalent — together with the warning that blocking ICMP harder is the intuitive
+reaction and the wrong one, since path MTU discovery is carried by ICMP type 3 code 4
+and ICMPv6 type 2.
+
+### 6.3 The name that is not yours (steps 13 and 14)
+
+A name behind Cloudflare, Fastly, CloudFront, Google's load balancer or Akamai resolves
+to the proxy's addresses and not to yours. A port probe against those addresses measures
+the edge, which answers on 443 for every customer it has, running origin or not.
+reachdoc used to call that a stale DNS record. It was wrong, and everything below it in
+the report was wrong with it.
+
+Step 14 places every resolved address in an offline table of published proxy ranges, and
+insists that *all* of them fall inside one provider before it calls a name proxied: a
+single coincidental match would rewrite the meaning of half the report. Against a name
+that really is behind one:
+
+```console
+$ reachdoc --continue --resolver 1.1.1.1 --compare-resolver=off --public-ip 203.0.113.10 https://www.cloudflare.com
+ !  Reverse proxy or CDN        www.cloudflare.com resolves into Cloudflare's address ranges, so
+                                the internet never connects to this line directly.
+        Cloudflare answers on 104.16.124.96, 104.16.123.96, 2606:4700::6810:7b60,
+        2606:4700::6810:7c60, and opens its own connection to your origin behind the scenes.
+        Nothing about www.cloudflare.com tells you the origin's address, and nothing you can
+        measure against it tells you whether the origin is up.
+        A port probe against 104.16.124.96 is meaningless: Cloudflare answers on 443 for every
+        one of its customers, running origin or not.
+        That changes how the rest of this report reads. The certificate below is the proxy's,
+        not yours. The HTTP answer below may be the proxy's own error page rather than your
+        service's. And a DNS record pointing away from this line's public address is correct
+        here, rather than stale.
+        An orange cloud in the Cloudflare dashboard means the record is proxied. Grey it out to
+        publish your own address instead.
+        This line's own public address is 203.0.113.10. That is the address the proxy has to be
+        able to reach, and the one the checks above are about.
+        reachdoc places addresses with a built-in table of published ranges. It is a snapshot: a
+        range added after this release will not be recognised, and --proxy-ranges FILE adds your
+        own.
+        fix
+          1. Diagnose the origin, not the edge: run reachdoc on the machine that serves
+             www.cloudflare.com, against its own address and port -- reachdoc --port 443
+             203.0.113.10.
+          2. If Cloudflare reports a 5xx of its own, that is the origin failing, not the proxy:
+             Cloudflare's 521 means the origin refused the connection, 522 means it timed out
+             (almost always the origin's firewall dropping the proxy's addresses), 523 means it
+             was unreachable and 525 means the TLS handshake with the origin failed.
+          3. If the origin's firewall only allows Cloudflare's ranges, check the list is
+             current. A provider that adds a range locks itself out of an origin that has not
+             updated.
+          4. If you meant to publish your own address instead, turn the proxy off for this
+             record. An orange cloud in the Cloudflare dashboard means the record is proxied.
+             Grey it out to publish your own address instead.
+```
+
+The verdict then changes what the steps around it say, where the reader is looking: the
+DNS step calls the record proxied rather than stale, the certificate is the proxy's, and
+an HTTP 5xx may be the proxy's own error page. The table is a snapshot of published
+ranges, and `--proxy-ranges FILE` puts your own entries in front of it — which is also
+how a reverse proxy of your own gets recognised.
+
+### 6.4 The other firewall, and the turn the router will not make (steps 4 and 12)
+
+`iptables` and `ip6tables` are two rulesets with two policies, and the IPv6 one is the
+half nobody writes. IPv6 has no port forwarding at all, so the router's firewall is the
+entire inbound path: an open IPv4 forward beside a closed IPv6 firewall is an ordinary
+configuration, and a silent one. Step 4 reads the IPv6 ruleset as its own status, and
+neither family's verdict is allowed to stand in for the other's. On a host with no
+global IPv6 address it says that, rather than inheriting the IPv4 answer:
+
+```console
+$ reachdoc --preset jellyfin --wan-ip 203.0.113.10 --public-ip 203.0.113.10 --compare-resolver=off 192.168.1.25
+ -  IPv6 firewall               This host has no globally routable IPv6 address, so there is no
+                                inbound IPv6 path to filter.
+```
+
+Step 12 is the complaint that is always misread: *it works from my phone on mobile data
+and not from my laptop at home*. A packet sent from inside the LAN to this line's own
+public address has to be turned around by the router, translated twice and handed back
+in, and many consumer routers simply drop it.
+
+```console
+$ reachdoc --preset jellyfin --wan-ip 203.0.113.10 --public-ip 203.0.113.10 --compare-resolver=off 192.168.1.25
+ !  Hairpin NAT                 203.0.113.10:8096 could not be reached from inside the LAN,
+                                which from here is either a missing port forward or a router
+                                that does not hairpin.
+        203.0.113.10:8096 from inside the LAN - timed out (packets are being dropped, not
+        rejected)
+        A packet sent from inside the LAN to this line's own public address has to be turned
+        around by the router, translated twice, and handed back in. Many consumer routers simply
+        drop it. That is called missing NAT loopback, or missing hairpinning.
+        It affects only clients on this network. Everyone on the internet, and everyone on
+        mobile data, is unaffected -- which is exactly why it survives so long: the one person
+        who tests it is standing on the one network where it cannot work.
+        Those two look identical from inside the network and have opposite fixes, and no test
+        run on this side of the router can tell them apart.
+```
+
+Both of those come from the same run as the transcript in 6.1, and both are cut before
+their `fix` lines for the same reason.
+
+Hairpin NAT is never a failure, because a missing hairpin stops nobody: calling it one
+would send people to rebuild a port forward that is already correct. From inside the LAN
+the two possible causes are indistinguishable, and the step says so rather than guessing
+— unless `--external` has already reached the port from outside during the same run, in
+which case the diagnosis is exact: the forward is right, do not touch it, and give the
+LAN a split-horizon answer instead.
+
+## 7. How it works
 
 ### The chain
 
@@ -298,7 +544,8 @@ error and a `Facts` map that becomes the JSON. The runner stops at the first
 `StatusFail` and marks every remaining check `blocked_by` that check's id, unless
 `--continue` is set. Checks hand findings to later checks through a small shared
 `State` — the resolved addresses, the discovered public addresses, the NAT situation —
-so step 12 can ask what step 9 saw without repeating the query.
+so step 12 can ask what step 11 saw and step 17 what step 13 resolved, without
+repeating the query.
 
 ### Everything external is an interface
 
@@ -330,15 +577,24 @@ misdirected name needs the CNAME chain, and the standard resolver reports neithe
 `internal/netprobe` speaks DNS itself: `dns.go` is a query and reply codec with
 compression-pointer support, and `resolver.go` is the client — UDP with a TCP retry
 when the reply comes back truncated, transaction-id checking, and CNAME following
-bounded against pointer loops and chains longer than eight links. Given `--resolver`, step 9 prints what it
-actually read off the wire:
+bounded against pointer loops and chains longer than eight links. Given `--resolver`,
+step 13 prints what it actually read off the wire — here against a name whose answer
+comes from a CDN, which is why the summary reads the way it does:
 
 ```console
+$ reachdoc --continue --verbose --resolver 1.1.1.1 --compare-resolver=off --public-ip 203.0.113.10 https://www.microsoft.com
+ +  DNS                         www.microsoft.com resolves into Akamai's address ranges rather
+                                than to this line's own address, which is what a proxied record
+                                looks like.
         www.microsoft.com is an alias for www.microsoft.com-c-3.edgekey.net (TTL 1 hour(s))
         www.microsoft.com-c-3.edgekey.net is an alias for e13678.dscb.akamaiedge.net (TTL 15
         minute(s))
-        A: 2.18.69.217 (TTL 20 second(s))
-        AAAA: 2a02:26f0:11a:49f::356e and 2a02:26f0:11a:4b7::356e (TTL 20 second(s))
+        A: 23.217.49.217 (TTL 20 second(s))
+        AAAA: 2a02:26f0:11a:398::356e and 2a02:26f0:11a:39f::356e (TTL 20 second(s))
+        That is not a stale record: the proxy answers on its own addresses and opens its own
+        connection to your origin. The reverse-proxy step below explains what it means for the
+        rest of this report.
+        The TTL is 20 second(s), so changes propagate quickly.
 ```
 
 Without `--resolver` the system resolver is used, and the report says plainly that no
@@ -354,16 +610,24 @@ outcomes with six different fixes. Against a local service holding a certificate
 by `openssl req -x509`:
 
 ```console
+$ reachdoc --public-ip 203.0.113.10 --compare-resolver=off https://192.168.1.25:8443
  x  TLS certificate             The certificate is self-signed, so no browser will trust it.
         Presented by media.example.com, issued by media.example.com
-        Valid from 2026-08-22T12:58:47Z to 2027-08-22T12:58:47Z
+        Valid from 2026-08-22T16:18:45Z to 2027-08-22T16:18:45Z
         Names on the certificate: media.example.com and 192.168.1.25
-        Negotiated TLS 1.3 with TLS_AES_256_GCM_SHA384
+        Negotiated TLS 1.3 with TLS_AES_128_GCM_SHA256
         A self-signed certificate encrypts the connection but proves nothing, and every client
         shows a full-page warning before letting anyone past it.
         This is what a service ships with by default, and what a reverse proxy serves when it
         has no certificate configured for this name.
         error: x509: certificate signed by unknown authority
+        fix
+          1. No public authority issues certificates for an address, so nothing can make
+             192.168.1.25 trusted as it stands.
+          2. Point a DNS name at 192.168.1.25, obtain a certificate for that name (certbot,
+             Caddy or Traefik will), and connect to the service by name.
+          3. If this stays inside a LAN, issue the certificate from your own CA with the address
+             in its IP subject alternative names and install that CA on every client.
 ```
 
 ### Layout
@@ -376,7 +640,7 @@ by `openssl req -x509`:
 | `internal/netprobe/fake` | The fakes every test wires. |
 | `internal/report` | The human report, the verdict, and the versioned JSON document. |
 
-## 7. Reference
+## 8. Reference
 
 ### Target
 
@@ -458,6 +722,16 @@ Colour and the marked glyphs (`✓ ! ✗ – ·`) are on when stdout is a termin
 off — and the report falls back to the ASCII `+ ! x - .` — when stdout is a pipe or a
 file, when `NO_COLOR` is set to anything, or when `--no-color` or `--color=never` is
 given. `--color=always` turns both back on for a pipe; `NO_COLOR` still wins over it.
+
+`--quiet` is the mode written for cron: one line on stdout, and the diagnosis in the
+exit code.
+
+```console
+$ reachdoc --quiet --wan-ip 100.72.4.9 --public-ip 203.0.113.10 --compare-resolver=off http://192.168.1.25:8096
+fail  NAT and CGNAT: This line is behind carrier-grade NAT, so no port forward can ever make it reachable over IPv4.
+$ echo $?
+1
+```
 
 ### Exit codes
 
@@ -579,7 +853,7 @@ blocked	dual_stack
 $ reachdoc --json ... | jq '{tool, version, schema_version, target, summary, exit_code}'
 {
   "tool": "reachdoc",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "schema_version": 1,
   "target": {
     "raw": "http://192.168.1.25:8096",
@@ -638,8 +912,9 @@ production host at two in the morning. Read it, then run it yourself.
 ```console
 $ reachdoc --fix-script --wan-ip 100.72.4.9 --public-ip 203.0.113.10 --compare-resolver=off http://192.168.1.25:8096
 #!/bin/sh
-# reachdoc 0.1.0 -- remediation for http://192.168.1.25:8096/
-# Generated from the run started at 2026-08-22T15:55:13Z.
+# reachdoc 0.2.0 -- remediation for http://192.168.1.25:8096/
+# Generated from the run started at 2026-08-22T16:17:47Z.
+# Produced by: reachdoc --fix-script --wan-ip 100.72.4.9 --public-ip 203.0.113.10 --compare-resolver=off http://192.168.1.25:8096
 #
 # reachdoc did not run any of this, and will not. It is a diagnostic: it reads state and
 # never changes it. Printing the remediation instead of applying it is deliberate, and
@@ -669,9 +944,36 @@ HOST='192.168.1.25'
 # Add to /etc/pf.conf: pass in proto tcp from any to any port 8096
 
 sudo pfctl -f /etc/pf.conf
+
+# ==========================================================================
+# 2. NAT and CGNAT  [FAIL]
+# This line is behind carrier-grade NAT, so no port forward can ever make it reachable
+# over IPv4.
+# ==========================================================================
+
+# Ask the ISP to move you off CGNAT and give you a public IPv4 address. Many will do it
+# for free on request; some charge a small monthly fee. The words that work are "please
+# give me a public IPv4 address, not CGNAT".
+
+# Or reach the service over IPv6, which has no carrier NAT at all: publish an AAAA
+# record and allow the port inbound in the router's IPv6 firewall. IPv6 has no port
+# forwarding, only a firewall rule.
+
+# Or use a relay, where the connection is made outbound from your side and met in the
+# middle: a wireguard tunnel to a cheap VPS you control, Tailscale/headscale with
+# Funnel, or Cloudflare Tunnel.
+
+# Do not spend another evening on port forwarding, UPnP, or a new router. None of them
+# can change what the carrier does.
+
+# End of the remediation. Re-run reachdoc afterwards: a fix that was not the cause
+# leaves the verdict unchanged, and that is worth knowing before you change anything
+# else.
 ```
 
-Deciding which line is a command and which is a sentence matters more than it looks.
+Deciding which line is a command and which is a sentence matters more than it looks —
+every line of the carrier-grade NAT section above is advice rather than an instruction,
+and every one of them comes out commented.
 "Docker publishes to loopback when the host address is given explicitly" begins with the
 name of a program, so the test is a whitelist of first words — case-sensitive for shell
 binaries, and anything ending in a full stop is prose. Being wrong that way round leaves
@@ -691,12 +993,12 @@ quiet screen is itself the finding.
 
 ```console
 $ reachdoc --watch 5s --color=never --public-ip 203.0.113.10 --compare-resolver=off http://127.0.0.1:8096
-reachdoc 0.1.0  watching http://127.0.0.1:8096/ every 5s. Only changes are printed.
-17:54:42  baseline         fail             18 checks, 1 failed, 17 not run
-17:55:01  local_listener   fail -> pass     Port 8096 is listening on all interfaces.
-17:55:01  verdict          fail -> warn     The local firewall state for port 8096 could not be established with certainty.
+reachdoc 0.2.0  watching http://127.0.0.1:8096/ every 5s. Only changes are printed.
+18:16:12  baseline         fail             18 checks, 1 failed, 17 not run
+18:16:47  local_listener   fail -> pass     Port 8096 is listening on all interfaces.
+18:16:47  verdict          fail -> warn     The local firewall state for port 8096 could not be established with certainty.
 ^C
-17:55:01  stopped after 3 runs and 2 transitions.
+18:16:50  stopped after 4 runs and 2 transitions.
 ```
 
 That is a real transcript: the service was started between the first run and the third.
@@ -717,21 +1019,32 @@ Path MTU and MSS  (path_mtu)
 ------------------------------------------------------------------------------------------------
 
 This is the failure that does not look like a network failure at all. TCP connects, the
-handshake completes, small responses arrive, and anything larger than one segment stops
-dead. A photo will not load. A file download stalls at zero. A page with a long list spins
-forever. Every diagnostic reports the service as up, because by every measure they take it
-is.
+handshake completes, small responses arrive, and anything larger than one segment stops dead. A
+photo will not load. A file download stalls at zero. A page with a long list spins forever.
+Every diagnostic reports the service as up, because by every measure they take it is.
 
-The mechanism: some link on the path carries smaller packets than the sender assumes. PPPoE,
-the usual DSL encapsulation, carries 1492 rather than 1500. A WireGuard tunnel carries 1420.
-...
+The mechanism: some link on the path carries smaller packets than the sender assumes. PPPoE, the
+usual DSL encapsulation, carries 1492 rather than 1500. A WireGuard tunnel carries 1420. The
+router that has to drop the oversized packet is supposed to answer with an ICMP "fragmentation
+needed" -- ICMPv6 "packet too big" in IPv6 -- and the sender then lowers its segment size and
+carries on. That is path MTU discovery, and it is the one piece of ICMP that TCP genuinely
+depends on. A firewall configured to block all ICMP swallows it. The sender never finds out,
+retransmits the same too-big packet, and the connection dies of a timeout. That is a black hole.
+
+The fix is an MSS clamp on the router that owns the small link, so that no connection ever
+negotiates a segment the path cannot carry. The other fix, the one that solves it everywhere
+rather than one link at a time, is to stop blocking ICMP type 3 code 4 and ICMPv6 type 2.
+
+reachdoc reads rather than measures: measuring means sending don't-fragment probes, which needs
+a raw socket. A cached path MTU below the interface MTU is real evidence, because the kernel
+only writes one down after something has already sent a packet that was too big.
 ```
 
 Every check in the chain has one, and a test fails the build if a check is added without
 it. The ids are the ones in `--json`: `reachdoc --explain nat`, `--explain hairpin_nat`,
 `--explain proxied_dns`.
 
-## 8. What leaves your machine
+## 9. What leaves your machine
 
 reachdoc is a network tool pointed at your own infrastructure, so it is explicit about
 every packet it sends anywhere but your own network.
@@ -745,7 +1058,7 @@ every packet it sends anywhere but your own network.
 `--public-ip ADDRESS` turns discovery off rather than pinning one family: give it one
 address and reachdoc asks nobody, for either family.
 
-Everything else happens between this host and its own network — including step 7, which
+Everything else happens between this host and its own network — including step 9, which
 holds a short conversation with the router itself: an SSDP `M-SEARCH` to the LAN
 multicast group, a NAT-PMP external-address request and a PCP `ANNOUNCE` to the default
 gateway, and, if the router answers, two UPnP SOAP calls to read its external address
@@ -776,12 +1089,15 @@ reachdoc --external --external-prober 'https://probe.example.net/{host}/{port}' 
 Both forms work; `--external` without `--external-prober` is a usage error rather than
 a silently chosen default.
 
-## 9. Accuracy and limits
+## 10. Accuracy and limits
 
 - **It must run on the host that serves the service.** Step 1 looks for a listening
-  socket on this machine. Pointed at an address that is not this machine's, steps 1, 2,
-  4 and 12 skip — they would otherwise report on the wrong host — and the rest of the
-  chain runs. A hostname target is assumed to be this host, because that is what
+  socket on this machine. Pointed at an address that is not this machine's, every
+  step that reads local state skips — the listening socket, both firewalls, the LAN
+  address, the packet size, the NAT situation, the router's mappings, the public
+  address, the hairpin and the IPv6 situation, which is steps 1, 2, 4, 5, 7, 8, 9,
+  10, 12 and 17 — because they would otherwise report on the wrong host. The rest of
+  the chain runs. A hostname target is assumed to be this host, because that is what
   reachdoc is for; nothing can check that assumption from here.
 - **TCP only.** A UDP service (WireGuard, DNS, game servers) is out of scope; nothing
   in the chain probes UDP. The exception is the router conversation in step 9, which is
@@ -834,7 +1150,7 @@ a silently chosen default.
   ISP's inbound filtering, a hosting provider's security group, or a reverse proxy in
   another datacenter.
 
-## 10. Development
+## 11. Development
 
 ```sh
 gofmt -l . && go vet ./... && go build ./... && go test -race ./...
@@ -855,12 +1171,12 @@ Statement coverage, from `go test -cover ./...`:
 
 | Package | Statement coverage |
 | --- | ---: |
-| `cmd/reachdoc` | 89.6 % |
+| `cmd/reachdoc` | 89.8 % |
 | `internal/checks` | 93.9 % |
 | `internal/netprobe` | 81.3 % |
 | `internal/report` | 96.9 % |
 
-11,751 lines of Go and 9,925 lines of tests: 458 test functions and 341 subtests,
+11,772 lines of Go and 10,016 lines of tests: 461 test functions and 341 subtests,
 table-driven throughout. The suite covers, by name, the loopback bind, CGNAT in both
 families, double NAT, a stale DNS record, a split-horizon answer, an expired
 certificate, a wrong-SAN certificate, a redirect loop, AAAA without a route, and the
@@ -869,11 +1185,14 @@ mapping pointing at the wrong machine, a PPPoE 1492 link, a name resolving into
 Cloudflare's ranges, an open IPv4 policy beside a closed IPv6 one, a router that will
 not hairpin, and every service preset's own gotchas.
 
-Three of those tests exist to stop a whole class of mistake rather than a single bug:
-one inspects every datagram and SOAPAction the port mapper sends and fails if any of
-them would change the router; one parses the generated `--fix-script` with `sh -n`; and
-one asserts that every check in the chain has an `--explain` entry, so the chain cannot
-grow a step nobody can be taught.
+Six of those tests exist to stop a whole class of mistake rather than a single bug. One
+inspects every datagram and SOAPAction the port mapper sends and fails if any of them
+would change the router. One parses the generated `--fix-script` with `sh -n`. One
+asserts that every check in the chain has an `--explain` entry, so the chain cannot grow
+a step nobody can be taught. And three hold this page and the built-in help against the
+program: every flag reachdoc accepts is mentioned in this README, every check in the
+chain appears in `--help` with its id and its title, and the help lists them in chain
+order — which it can, because it prints the chain rather than a copy of it.
 
 Contributions are welcome — [CONTRIBUTING.md](CONTRIBUTING.md) has the commit
 conventions and what a pull request is expected to carry. Vulnerabilities go to
@@ -881,7 +1200,7 @@ conventions and what a pull request is expected to carry. Vulnerabilities go to
 [Code of Conduct](CODE_OF_CONDUCT.md), and all notable changes are recorded in
 [CHANGELOG.md](CHANGELOG.md).
 
-## 11. License
+## 12. License
 
 Apache-2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 Copyright (c) 2026 Johan Becker.
