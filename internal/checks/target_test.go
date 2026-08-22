@@ -130,6 +130,25 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
+// An IPv4-mapped literal is an IPv4 address written the long way. Left mapped
+// it reports Is6, and the dual-stack step then fails a plain IPv4 target for
+// having no IPv6 on this host.
+func TestParseTargetUnmapsIPv4MappedLiterals(t *testing.T) {
+	got, err := ParseTarget("https://[::ffff:45.83.12.9]:8443", 0)
+	if err != nil {
+		t.Fatalf("ParseTarget returned error: %v", err)
+	}
+	if !got.IP.Is4() || got.IP.Is6() {
+		t.Errorf("IP = %v (Is4=%v Is6=%v), want a plain IPv4 address", got.IP, got.IP.Is4(), got.IP.Is6())
+	}
+	if got.Host != "45.83.12.9" {
+		t.Errorf("host = %q, want the unmapped address", got.Host)
+	}
+	if got.HostPort() != "45.83.12.9:8443" {
+		t.Errorf("HostPort() = %q", got.HostPort())
+	}
+}
+
 func TestParseTargetErrors(t *testing.T) {
 	tests := []struct {
 		name    string
