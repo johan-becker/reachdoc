@@ -20,6 +20,26 @@ the release: fields are added, never removed or repurposed, without incrementing
   external-address request and PCP's `ANNOUNCE` with a zero lifetime. A test inspects
   every datagram and every SOAPAction that leaves the process, because a mapping request
   differs from an address request by two bytes.
+- **Path MTU and MSS (step 7).** The failure that looks like nothing: TCP connects,
+  small responses arrive, and anything larger hangs forever, because a too-big packet is
+  dropped and the ICMP that would say so is filtered. reachdoc reports the MTU of the
+  link packets leave by, the TCP MSS it implies in both families, and any smaller MTU
+  path MTU discovery has already cached for the route — which is evidence rather than
+  inference. 1492 is named as PPPoE, 1420 as WireGuard, 1480 as a 6in4 tunnel. The fix
+  is an MSS clamp on the router, with the exact `iptables` and `nft` rules, and the
+  warning that blocking ICMP harder is the intuitive reaction and the wrong one.
+- **Reverse proxy and CDN detection (step 14).** A name that resolves into Cloudflare's
+  ranges is not a stale record, and reachdoc used to call it one. Addresses are now
+  placed in an offline, user-extensible table of published proxy ranges — Cloudflare,
+  Fastly, CloudFront, Google's load balancer, Akamai — and when they all land inside one,
+  the report says what that means: a port probe measures the edge, the certificate is the
+  proxy's, an HTTP status may be the proxy's error page, and the origin is what has to be
+  diagnosed. Cloudflare's 521/522/523/525 are named for what they are. `--proxy-ranges
+  FILE` adds your own entries in front of the built-in table.
+- **The IPv6 firewall is reported separately (step 4).** `iptables` and `ip6tables` are
+  two rulesets with two policies, and the IPv6 one is the half nobody writes. An open
+  IPv4 policy no longer stands in for a closed IPv6 firewall: each family is reported on
+  its own evidence, and a blocked IPv6 port is a failure even when IPv4 is wide open.
 - **Hairpin NAT detection (step 10).** The "works from my phone on mobile data, fails from
   my laptop at home" case: a router that will not turn a packet around from its own
   inside to its own public address. When the external prober has already reached the

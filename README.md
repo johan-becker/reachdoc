@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat)](LICENSE)
 
 reachdoc is a command-line diagnostic for one question: **why can't anyone reach my
-self-hosted service?** It walks the fourteen steps a packet takes from the process on
+self-hosted service?** It walks the seventeen steps a packet takes from the process on
 this machine out to the public internet and back in through DNS, TLS and HTTP, stops
 at the first step that is actually broken, and prints one verdict with the command
 that fixes it.
@@ -84,7 +84,7 @@ Diagnosing http://127.0.0.1:8096/
 
  x  Local listener              Port 8096 is bound to loopback only, so nothing outside this
                                 machine can reach it.
-        Found: 127.0.0.1:8096 (Python, pid 56060)
+        Found: 127.0.0.1:8096 (Python, pid 58009)
         A socket bound to 127.0.0.1 or ::1 accepts connections from this machine and from
         nothing else: not from another machine on your LAN, and not from the internet.
         This is the most common self-hosting mistake by a wide margin. No port forward, firewall
@@ -101,14 +101,17 @@ Diagnosing http://127.0.0.1:8096/
              outside world actually connects to.
  .  Local firewall              Not run: an earlier step already failed (Local listener).
  .  Host interfaces             Not run: an earlier step already failed (Local listener).
+ .  IPv6 firewall               Not run: an earlier step already failed (Local listener).
  .  LAN reachability            Not run: an earlier step already failed (Local listener).
  .  Default gateway             Not run: an earlier step already failed (Local listener).
+ .  Path MTU and MSS            Not run: an earlier step already failed (Local listener).
  .  NAT and CGNAT               Not run: an earlier step already failed (Local listener).
  .  Automatic port mapping      Not run: an earlier step already failed (Local listener).
  .  Public IP                   Not run: an earlier step already failed (Local listener).
  .  External port reachability  Not run: an earlier step already failed (Local listener).
  .  Hairpin NAT                 Not run: an earlier step already failed (Local listener).
  .  DNS                         Not run: an earlier step already failed (Local listener).
+ .  Reverse proxy or CDN        Not run: an earlier step already failed (Local listener).
  .  TLS certificate             Not run: an earlier step already failed (Local listener).
  .  HTTP response               Not run: an earlier step already failed (Local listener).
  .  IPv6 and dual stack         Not run: an earlier step already failed (Local listener).
@@ -128,7 +131,7 @@ MOST LIKELY CAUSE
        front), point reachdoc at the reverse proxy's port instead: that is the port the outside
        world actually connects to.
 
-14 checks, 1 failed, 13 not run  (exit 1)
+17 checks, 1 failed, 16 not run  (exit 1)
 ```
 
 Nothing after step 1 ran, because nothing after step 1 could have told the truth. Pass
@@ -194,27 +197,31 @@ families, including `::ffff:100.64.0.0` style IPv4-in-IPv6 forms and both edges 
 RFC 6598. When IPv6 works end to end, CGNAT is reported as a warning rather than a
 failure, because IPv6 is the way out of it.
 
-## 5. The fourteen checks
+## 5. The seventeen checks
 
 | # | Step | What it establishes |
 |---|------|---------------------|
 | 1 | Local listener | Whether anything is listening on the port, and on *which* address. Separates `127.0.0.1`/`::1` from `0.0.0.0`/`::` from one specific address, and names the process. Reads `/proc/net/tcp` on Linux, `lsof` or `netstat` elsewhere. |
 | 2 | Local firewall | Reads ufw, firewalld, nftables, iptables, pf, the macOS application firewall or Windows `advfirewall`, and turns what it finds into the exact command that opens the port. Warns rather than fails when it cannot be sure. |
 | 3 | Host interfaces | Enumerates every address and classifies it: loopback, link-local, RFC 1918 / RFC 4193 private, CGNAT, documentation, 6to4, Teredo, NAT64, public. |
-| 4 | LAN reachability | Connects to the service on the host's own LAN address. A refusal (no socket) and a timeout (something dropping packets) are different diagnoses and get different fixes. |
-| 5 | Default gateway | Finds the default route and checks the router answers. |
-| 6 | NAT and CGNAT | Compares this host's egress address, the router's WAN address and the address the internet sees, and reports direct, single NAT, double NAT or carrier-grade NAT. |
-| 7 | Automatic port mapping | Asks the router over UPnP, NAT-PMP and PCP whether it already forwards this port, and *to which machine*. Read-only: reachdoc never creates a mapping. |
-| 8 | Public IP | What the internet sees for this line, over IPv4 and IPv6. |
-| 9 | External port reachability | *Opt-in.* Asks a prober you name to connect to the port from outside. |
-| 10 | Hairpin NAT | Connects to this line's own public address from inside the LAN — the "works on mobile data, fails at home" case. Never a failure: it stops nobody on the internet. |
-| 11 | DNS | Resolves A and AAAA, compares them with the discovered public addresses, follows the CNAME chain, reports TTLs, and spots stale records and split-horizon answers. |
-| 12 | TLS certificate | Completes the handshake, verifies the chain and the name, reports days to expiry (a warning under 21 days) and the negotiated version. |
-| 13 | HTTP response | Makes the request a visitor makes, follows and reports the whole redirect chain, reads HSTS, and catches the "redirects to HTTPS but TLS is broken" loop. |
-| 14 | IPv6 and dual stack | AAAA published with no IPv6 route, IPv6-only reachability, and whether IPv6 offers a way past a carrier NAT. |
+| 4 | IPv6 firewall | The *other* ruleset. `iptables` and `ip6tables` are two lists with two policies, and one family's success never stands in for the other's. |
+| 5 | LAN reachability | Connects to the service on the host's own LAN address. A refusal (no socket) and a timeout (something dropping packets) are different diagnoses and get different fixes. |
+| 6 | Default gateway | Finds the default route and checks the router answers. |
+| 7 | Path MTU and MSS | How big a packet may be on the way out, the MSS that implies, and any smaller MTU the kernel has already cached. Names 1492 as PPPoE, and explains the black hole where TCP connects but large responses hang. |
+| 8 | NAT and CGNAT | Compares this host's egress address, the router's WAN address and the address the internet sees, and reports direct, single NAT, double NAT or carrier-grade NAT. |
+| 9 | Automatic port mapping | Asks the router over UPnP, NAT-PMP and PCP whether it already forwards this port, and *to which machine*. Read-only: reachdoc never creates a mapping. |
+| 10 | Public IP | What the internet sees for this line, over IPv4 and IPv6. |
+| 11 | External port reachability | *Opt-in.* Asks a prober you name to connect to the port from outside. |
+| 12 | Hairpin NAT | Connects to this line's own public address from inside the LAN — the "works on mobile data, fails at home" case. Never a failure: it stops nobody on the internet. |
+| 13 | DNS | Resolves A and AAAA, compares them with the discovered public addresses, follows the CNAME chain, reports TTLs, and spots stale records and split-horizon answers. |
+| 14 | Reverse proxy or CDN | Places the resolved addresses in an offline table of published proxy ranges. Behind Cloudflare or a CDN, a port probe measures the edge and not you, and everything below reads differently. |
+| 15 | TLS certificate | Completes the handshake, verifies the chain and the name, reports days to expiry (a warning under 21 days) and the negotiated version. |
+| 16 | HTTP response | Makes the request a visitor makes, follows and reports the whole redirect chain, reads HSTS, and catches the "redirects to HTTPS but TLS is broken" loop. |
+| 17 | IPv6 and dual stack | AAAA published with no IPv6 route, IPv6-only reachability, and whether IPv6 offers a way past a carrier NAT. |
 
-Steps 12 and 13 are skipped for a plain TCP target, step 11 for an address literal, and
-step 9 unless `--external` is given. A skipped step says so and never counts as a pass.
+Steps 15 and 16 are skipped for a plain TCP target, steps 13 and 14 for an address
+literal, and step 11 unless `--external` is given. A skipped step says so and never
+counts as a pass.
 
 ## 6. How it works
 
@@ -304,7 +311,7 @@ by `openssl req -x509`:
 | Path | Contents |
 | --- | --- |
 | `cmd/reachdoc` | Flags, wiring, exit codes. The only place that constructs real implementations. |
-| `internal/checks` | The fourteen checks, the ordered chain, the short-circuiting runner, the target parser, the NAT classifier's decision table. |
+| `internal/checks` | The seventeen checks, the ordered chain, the short-circuiting runner, the target parser, the NAT classifier's decision table. |
 | `internal/netprobe` | The interfaces, their system implementations (`/proc/net/tcp`, `lsof`, `netstat`, `route`, ufw, firewalld, nft, iptables, pfctl, netsh), the DNS wire client, the TLS prober, the UPnP/NAT-PMP/PCP codecs and the address classifier. |
 | `internal/netprobe/fake` | The fakes every test wires. |
 | `internal/report` | The human report, the verdict, and the versioned JSON document. |
@@ -338,8 +345,32 @@ steps skipped. Pass a URL to be explicit.
 | `--compare-resolver SERVER` | `1.1.1.1:53` | second opinion, to spot split horizon; `off` disables it |
 | `--wan-ip ADDRESS` | none | the WAN address from the router's status page |
 | `--public-ip ADDRESS` | discovered | your public address(es), comma separated, instead of discovering them |
+| `--proxy-ranges FILE` | none | JSON file of extra reverse-proxy or CDN ranges, consulted before the built-in table |
 | `--color MODE` | `auto` | `auto`, `always` or `never`; `NO_COLOR` overrides it |
 | `--version` | | print the version and exit |
+
+### Reverse proxy ranges
+
+Step 14 places the resolved addresses in a table of published proxy and CDN ranges.
+The built-in table covers Cloudflare, Fastly, Amazon CloudFront, Google's load balancer
+and Akamai, and it is a snapshot: a range added after the release you are running will
+not be recognised. `--proxy-ranges FILE` puts your own entries in front of it, which is
+also how a reverse proxy of your own gets recognised:
+
+```json
+{
+  "providers": [
+    {
+      "name": "the VPS in Frankfurt",
+      "note": "My own front end; the origin firewall only lets it in.",
+      "prefixes": ["203.0.113.0/24", "2001:db8:1::/48"]
+    }
+  ]
+}
+```
+
+An unreadable or malformed file is a usage error (exit 3) before any check runs, rather
+than a silently empty table.
 
 ### Exit codes
 
@@ -365,14 +396,17 @@ $ reachdoc --json ... | jq -r '.results[] | "\(.status)\t\(.id)"'
 pass	local_listener
 warn	local_firewall
 pass	host_interfaces
+skip	ipv6_firewall
 pass	lan_reachability
 pass	default_gateway
+pass	path_mtu
 fail	nat
 blocked	port_mapping
 blocked	public_ip
 blocked	external_port
 blocked	hairpin_nat
 blocked	dns
+blocked	proxied_dns
 blocked	tls
 blocked	http
 blocked	dual_stack
@@ -392,19 +426,19 @@ $ reachdoc --json ... | jq '{tool, version, schema_version, target, summary, exi
     "path": "/"
   },
   "summary": {
-    "total": 14,
-    "pass": 4,
+    "total": 17,
+    "pass": 5,
     "warn": 1,
     "fail": 1,
-    "skip": 0,
-    "blocked": 8
+    "skip": 1,
+    "blocked": 9
   },
   "exit_code": 1
 }
 ```
 
 ```console
-$ reachdoc --json ... | jq '.results[5].facts'
+$ reachdoc --json ... | jq '.results[7].facts'
 {
   "ipv4": {
     "egress": "192.168.1.25",
@@ -477,7 +511,23 @@ a silently chosen default.
   chain runs. A hostname target is assumed to be this host, because that is what
   reachdoc is for; nothing can check that assumption from here.
 - **TCP only.** A UDP service (WireGuard, DNS, game servers) is out of scope; nothing
-  in the chain probes UDP.
+  in the chain probes UDP. The exception is the router conversation in step 9, which is
+  UDP by protocol and read-only by construction.
+- **reachdoc does not measure a path MTU, it reads one.** Measuring means sending
+  don't-fragment probes of decreasing size, which needs a raw socket or a
+  platform-specific socket option; this program has neither build tags nor privileges.
+  Step 7 reports the MTU of the link packets leave by and any smaller MTU the kernel has
+  already cached for the route, which is real evidence — a cached value only appears once
+  something has already sent a packet that was too big — and hands over the
+  don't-fragment ping for the rest. A PPPoE router two hops away is invisible from here.
+- **The proxy range table is a snapshot, not a lookup.** Step 14 recognises the ranges
+  it shipped with. A provider that announces a new range is unrecognised until the table
+  is updated, and `--proxy-ranges` exists so nobody has to wait for a release. It insists
+  that *every* resolved address falls inside one provider before it calls a name proxied,
+  because a single coincidental match would rewrite the meaning of half the report.
+- **reachdoc cannot read the router's IPv6 firewall.** Step 4 reports this host's own
+  IPv6 ruleset, which is the near half. IPv6 has no port forwarding, so the router's
+  firewall is the entire remaining path, and it belongs to the router.
 - **Firewall inspection degrades to a warning.** `pfctl`, `iptables` and `nft` need
   root to list rules. An unprivileged run reports what it could not read rather than
   guessing — `pf: pf state could not be determined`, plus the command to check by hand:

@@ -12,18 +12,19 @@ func Chain() []Check {
 		LocalListener(),        // 1. is anything listening, and on which interface
 		LocalFirewall(),        // 2. does this host let the port in
 		HostInterfaces(),       // 3. what addresses does this host have
-		LANReachability(),      // 4. can the service be reached on its own LAN address
-		DefaultGateway(),       // 5. is there a router, and does it answer
-		PathMTUAndMSS(),        // 6. how big may a packet be on the way out
-		NATAndCGNAT(),          // 7. how many translations, and is the carrier one of them
-		PortMappingDiscovery(), // 8. does the router forward this port already
-		PublicIP(),             // 9. what does the internet see
-		ExternalReachability(), // 10. can the outside actually connect (opt-in)
-		HairpinNAT(),           // 11. does the LAN reach the line's own public address
-		DNS(),                  // 12. does the name point at that address
-		ProxiedName(),          // 13. or does it point into a CDN, changing what follows
-		TLSCertificate(),       // 14. will a client accept the certificate
-		HTTP(),                 // 15. what does the service finally answer
-		DualStack(),            // 16. does IPv6 agree with what DNS promises
+		IPv6Firewall(),         // 4. and does the other ruleset let the port in
+		LANReachability(),      // 5. can the service be reached on its own LAN address
+		DefaultGateway(),       // 6. is there a router, and does it answer
+		PathMTUAndMSS(),        // 7. how big may a packet be on the way out
+		NATAndCGNAT(),          // 8. how many translations, and is the carrier one of them
+		PortMappingDiscovery(), // 9. does the router forward this port already
+		PublicIP(),             // 10. what does the internet see
+		ExternalReachability(), // 11. can the outside actually connect (opt-in)
+		HairpinNAT(),           // 12. does the LAN reach the line's own public address
+		DNS(),                  // 13. does the name point at that address
+		ProxiedName(),          // 14. or does it point into a CDN, changing what follows
+		TLSCertificate(),       // 15. will a client accept the certificate
+		HTTP(),                 // 16. what does the service finally answer
+		DualStack(),            // 17. does IPv6 agree with what DNS promises
 	}
 }

@@ -7,6 +7,7 @@ func TestChainOrderIsStable(t *testing.T) {
 		"local_listener",
 		"local_firewall",
 		"host_interfaces",
+		"ipv6_firewall",
 		"lan_reachability",
 		"default_gateway",
 		"path_mtu",
