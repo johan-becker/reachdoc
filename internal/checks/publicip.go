@@ -116,6 +116,10 @@ func runExternal(ctx context.Context, env *Env) Result {
 	}
 	res.Facts["open"] = probe.Open
 	res = res.withDetail(probe.Detail)
+	env.State.ExternalPort = netprobe.No
+	if probe.Open {
+		env.State.ExternalPort = netprobe.Yes
+	}
 
 	if probe.Open {
 		res.Status = StatusPass
