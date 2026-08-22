@@ -46,6 +46,26 @@ func TestDefaultGatewaySilentRouterOnlyWarns(t *testing.T) {
 	}
 }
 
+// The IPv6 default route on an ordinary host is "default via fe80::1 dev
+// eth0". Dialling fe80::1 without the zone cannot work -- the kernel has no
+// interface to send it out of -- so the router has to be probed through the
+// interface the route names.
+func TestDefaultGatewayProbesLinkLocalThroughItsInterface(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.Gateways = &fake.Gateways{List: []netprobe.Gateway{fake.Gateway("fe80::1", "enp3s0")}}
+	env.Dialer = &fake.Dialer{Outcomes: map[string]netprobe.DialOutcome{
+		"[fe80::1%enp3s0]:80": netprobe.OutcomeRefused,
+	}}
+
+	got := runDefaultGateway(context.Background(), env)
+
+	wantStatus(t, got, StatusPass)
+	attempts := env.Dialer.(*fake.Dialer).Attempts()
+	if len(attempts) != 1 || attempts[0] != "tcp6 [fe80::1%enp3s0]:80" {
+		t.Errorf("attempts = %v, want the zone carried into the dial", attempts)
+	}
+}
+
 func TestDefaultGatewayMissingRouteFails(t *testing.T) {
 	env := testEnv(t, "http://media.example.com:8096")
 	env.Gateways = &fake.Gateways{}
