@@ -469,10 +469,10 @@ func ParseNFTables(text string, port int, proto string) FirewallStatus {
 		st.Summary = fmt.Sprintf("The nftables input chain jumps to a chain that is not in this ruleset, so whether %d/%s is accepted could not be established.", port, proto)
 	case st.DefaultInboundDeny == Yes:
 		st.PortAllowed = No
-		st.Summary = fmt.Sprintf("The nftables input chain has policy drop and no rule for %d/%s.", port, proto)
+		st.Summary = fmt.Sprintf("No nftables rule reachable from the input hook accepts %d/%s, and the chain's default is to deny.", port, proto)
 	default:
 		st.PortAllowed = Yes
-		st.Summary = fmt.Sprintf("The nftables input chain has policy accept and no rule blocking %d/%s.", port, proto)
+		st.Summary = fmt.Sprintf("The nftables input chain accepts by default and nothing blocks %d/%s.", port, proto)
 	}
 	return st
 }
