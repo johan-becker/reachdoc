@@ -1,0 +1,89 @@
+package checks
+
+import (
+	"context"
+	"net/netip"
+	"testing"
+
+	"github.com/johan-becker/reachdoc/internal/netprobe"
+	"github.com/johan-becker/reachdoc/internal/netprobe/fake"
+)
+
+func lanEnv(t *testing.T, outcomes map[string]netprobe.DialOutcome) *Env {
+	t.Helper()
+	env := testEnv(t, "http://media.example.com:8096")
+	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("192.168.1.50")}
+	env.Dialer = &fake.Dialer{Outcomes: outcomes}
+	return env
+}
+
+func TestLANReachabilityConnects(t *testing.T) {
+	env := lanEnv(t, map[string]netprobe.DialOutcome{"192.168.1.50:8096": netprobe.OutcomeConnected})
+
+	got := runLANReachability(context.Background(), env)
+
+	wantStatus(t, got, StatusPass)
+	wantMentions(t, got, "192.168.1.50")
+	attempts, ok := got.Facts["attempts"].(map[string]string)
+	if !ok || attempts["192.168.1.50"] != string(netprobe.OutcomeConnected) {
+		t.Errorf("attempts fact = %v", got.Facts["attempts"])
+	}
+}
+
+func TestLANReachabilityRefusedIsNotAFirewall(t *testing.T) {
+	env := lanEnv(t, map[string]netprobe.DialOutcome{"192.168.1.50:8096": netprobe.OutcomeRefused})
+
+	got := runLANReachability(context.Background(), env)
+
+	wantStatus(t, got, StatusFail)
+	// A refusal is an answer: the distinction from a drop is the whole point.
+	wantMentions(t, got, "rst", "no socket bound", "0.0.0.0")
+}
+
+func TestLANReachabilityTimeoutLooksLikeADropRule(t *testing.T) {
+	env := lanEnv(t, map[string]netprobe.DialOutcome{"192.168.1.50:8096": netprobe.OutcomeTimeout})
+
+	got := runLANReachability(context.Background(), env)
+
+	wantStatus(t, got, StatusFail)
+	wantMentions(t, got, "drop", "firewall")
+}
+
+func TestLANReachabilityTriesEveryAddressAndPassesOnAny(t *testing.T) {
+	env := lanEnv(t, map[string]netprobe.DialOutcome{
+		"[2a02:8071:3d1:1a00::50]:8096": netprobe.OutcomeConnected,
+	})
+	env.State.LANAddrs = []netip.Addr{
+		netip.MustParseAddr("192.168.1.50"),
+		netip.MustParseAddr("2a02:8071:3d1:1a00::50"),
+	}
+
+	got := runLANReachability(context.Background(), env)
+
+	wantStatus(t, got, StatusPass)
+	dialer := env.Dialer.(*fake.Dialer)
+	want := []string{"tcp4 192.168.1.50:8096", "tcp6 [2a02:8071:3d1:1a00::50]:8096"}
+	got2 := dialer.Attempts()
+	if len(got2) != len(want) {
+		t.Fatalf("attempts = %v, want %v", got2, want)
+	}
+	for i := range want {
+		if got2[i] != want[i] {
+			t.Errorf("attempt %d = %q, want %q", i, got2[i], want[i])
+		}
+	}
+}
+
+func TestLANReachabilitySkipsWithoutLANAddress(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.Dialer = &fake.Dialer{}
+
+	wantStatus(t, runLANReachability(context.Background(), env), StatusSkip)
+}
+
+func TestLANReachabilityWarnsWithoutDialer(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("192.168.1.50")}
+
+	wantStatus(t, runLANReachability(context.Background(), env), StatusWarn)
+}
