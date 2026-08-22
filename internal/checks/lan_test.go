@@ -50,6 +50,38 @@ func TestLANReachabilityTimeoutLooksLikeADropRule(t *testing.T) {
 	wantMentions(t, got, "drop", "firewall")
 }
 
+// "no route to the host" is not a dropped packet: the attempt never left the
+// machine. Reporting it as a firewall DROP contradicts the outcome printed two
+// lines above it and stops the rest of the chain for a routing problem.
+func TestLANReachabilityUnreachableIsNotAFirewall(t *testing.T) {
+	env := lanEnv(t, map[string]netprobe.DialOutcome{"192.168.1.50:8096": netprobe.OutcomeUnreachable})
+
+	got := runLANReachability(context.Background(), env)
+
+	wantStatus(t, got, StatusWarn)
+	wantMentions(t, got, "no route", "ip route get")
+	for _, line := range append(got.Detail, got.Fix...) {
+		if strings.Contains(strings.ToLower(line), "drop rule") {
+			t.Errorf("unreachable reported as a firewall drop: %q", line)
+		}
+	}
+}
+
+// A dial that failed for some other reason -- a cancelled context, an
+// unexpected errno -- is not evidence of anything, least of all of a firewall.
+func TestLANReachabilityOtherErrorsOnlyWarn(t *testing.T) {
+	env := lanEnv(t, map[string]netprobe.DialOutcome{"192.168.1.50:8096": netprobe.OutcomeError})
+
+	got := runLANReachability(context.Background(), env)
+
+	wantStatus(t, got, StatusWarn)
+	for _, line := range append(got.Detail, got.Fix...) {
+		if strings.Contains(strings.ToLower(line), "drop rule") {
+			t.Errorf("a failed attempt reported as a firewall drop: %q", line)
+		}
+	}
+}
+
 func TestLANReachabilityTriesEveryAddressAndPassesOnAny(t *testing.T) {
 	env := lanEnv(t, map[string]netprobe.DialOutcome{
 		"[2a02:8071:3d1:1a00::50]:8096": netprobe.OutcomeConnected,
