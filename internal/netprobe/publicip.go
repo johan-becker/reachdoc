@@ -183,14 +183,14 @@ type StaticPublicIP struct {
 
 func (s StaticPublicIP) DiscoverV4(context.Context) (PublicAddr, error) {
 	if !s.V4.IsValid() {
-		return PublicAddr{}, errors.New("no IPv4 address was supplied with --public-ip")
+		return PublicAddr{}, errors.New("no IPv4 address was given to --public-ip, which also turns discovery off")
 	}
 	return PublicAddr{Addr: s.V4, Source: "--public-ip"}, nil
 }
 
 func (s StaticPublicIP) DiscoverV6(context.Context) (PublicAddr, error) {
 	if !s.V6.IsValid() {
-		return PublicAddr{}, errors.New("no IPv6 address was supplied with --public-ip")
+		return PublicAddr{}, errors.New("no IPv6 address was given to --public-ip, which also turns discovery off")
 	}
 	return PublicAddr{Addr: s.V6, Source: "--public-ip"}, nil
 }
