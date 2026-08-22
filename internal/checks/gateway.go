@@ -42,7 +42,7 @@ func runDefaultGateway(ctx context.Context, env *Env) Result {
 
 	var names []string
 	for _, g := range gws {
-		names = append(names, g.Addr.String())
+		names = append(names, GatewayName(g))
 	}
 	res := Result{Facts: map[string]any{"gateways": names}}
 
@@ -60,18 +60,25 @@ func runDefaultGateway(ctx context.Context, env *Env) Result {
 			outcome, _, _ := probeAddr(ctx, env, g.Addr, port)
 			got = outcome
 			if outcome.HostAnswered() {
-				answered = append(answered, g.Addr.String())
+				answered = append(answered, GatewayName(g))
 				break
 			}
 		}
-		detail = append(detail, fmt.Sprintf("%s via %s - %s", g.Addr, ifaceName(g), got.Describe()))
+		detail = append(detail, fmt.Sprintf("%s via %s - %s", GatewayName(g), ifaceName(g), got.Describe()))
 	}
 	res.Detail = detail
 	res.Facts["answered"] = answered
 
 	if len(answered) > 0 {
 		res.Status = StatusPass
-		res.Summary = fmt.Sprintf("The default gateway %s is reachable.", joinGateways(gws))
+		// Name the routers that actually answered rather than all of them: a
+		// host with tunnels has several default routes and most of them are
+		// silent by design.
+		res.Summary = fmt.Sprintf("The default gateway %s is reachable.", joinStrings(answered))
+		if len(answered) < len(gws) {
+			res.Detail = append(res.Detail,
+				fmt.Sprintf("There are %d default routes on this host; the others did not answer, which is normal for VPN and tunnel interfaces.", len(gws)))
+		}
 		return res
 	}
 	res.Status = StatusWarn
@@ -91,10 +98,21 @@ func ifaceName(g netprobe.Gateway) string {
 	return g.Interface
 }
 
+// GatewayName renders a gateway the way the operating system writes it. A
+// link-local address is ambiguous without the interface it belongs to -- a host
+// with four tunnels really does have four different routers called fe80:: --
+// so the zone is put back on.
+func GatewayName(g netprobe.Gateway) string {
+	if g.Interface != "" && g.Addr.Is6() && g.Addr.IsLinkLocalUnicast() {
+		return g.Addr.String() + "%" + g.Interface
+	}
+	return g.Addr.String()
+}
+
 func joinGateways(gws []netprobe.Gateway) string {
 	out := make([]string, 0, len(gws))
 	for _, g := range gws {
-		out = append(out, g.Addr.String())
+		out = append(out, GatewayName(g))
 	}
 	return joinStrings(out)
 }

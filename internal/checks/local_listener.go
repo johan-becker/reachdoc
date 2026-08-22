@@ -3,8 +3,10 @@ package checks
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -261,6 +263,18 @@ func probeLocally(ctx context.Context, env *Env, why string) Result {
 		withFact("loopback_probe", string(outcome))
 }
 
+// addrPort renders an address and port the way anything that connects to them
+// writes it, which means bracketing an IPv6 literal. Printing a bare
+// fd00::1:8096 would be read as an address, not as an address and a port.
+func addrPort(a netip.Addr, port int) string {
+	return netip.AddrPortFrom(a, uint16(port)).String()
+}
+
+// hostPort does the same for a host that may be a name or an address literal.
+func hostPort(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
 // probeAddr opens and closes a TCP connection to addr:port using the address
 // family the address requires.
 func probeAddr(ctx context.Context, env *Env, addr netip.Addr, port int) (netprobe.DialOutcome, time.Duration, error) {
@@ -268,8 +282,7 @@ func probeAddr(ctx context.Context, env *Env, addr netip.Addr, port int) (netpro
 	if addr.Is6() && !addr.Is4In6() {
 		network = "tcp6"
 	}
-	target := netip.AddrPortFrom(addr, uint16(port)).String()
-	return netprobe.ProbeTCP(ctx, env.Dialer, network, target, env.timeout(), env.Now)
+	return netprobe.ProbeTCP(ctx, env.Dialer, network, addrPort(addr, port), env.timeout(), env.Now)
 }
 
 // targetIsThisHost reports whether the target address belongs to this machine,

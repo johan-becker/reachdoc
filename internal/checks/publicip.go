@@ -109,7 +109,7 @@ func runExternal(ctx context.Context, env *Env) Result {
 	res := Result{Facts: map[string]any{"host": host, "port": port, "endpoint": probe.Endpoint}}
 	if err != nil {
 		return res.
-			withStatus(StatusWarn, fmt.Sprintf("The external prober could not be asked whether %s:%d is open.", host, port)).
+			withStatus(StatusWarn, fmt.Sprintf("The external prober could not be asked whether %s is open.", hostPort(host, port))).
 			withDetail(probe.Detail).
 			withFix("Check the --external-prober URL, then try it by hand with curl.", netprobe.ProbeContract).
 			withErr(err)
@@ -119,16 +119,16 @@ func runExternal(ctx context.Context, env *Env) Result {
 
 	if probe.Open {
 		res.Status = StatusPass
-		res.Summary = fmt.Sprintf("%s:%d accepts connections from the public internet.", host, port)
+		res.Summary = fmt.Sprintf("%s accepts connections from the public internet.", hostPort(host, port))
 		res = res.withDetail("This is the only step that proves the whole path works from the outside in, rather than inferring it.")
 		return res
 	}
 
 	res.Status = StatusFail
-	res.Summary = fmt.Sprintf("%s:%d is not reachable from the public internet.", host, port)
+	res.Summary = fmt.Sprintf("%s is not reachable from the public internet.", hostPort(host, port))
 	res = res.withDetail("Everything up to the router looked healthy, so the packets are being stopped at or before the router.")
 	res.Fix = []string{
-		fmt.Sprintf("Add a port forward on the router: external TCP %d to %s:%d on this host. The external and internal ports do not have to match, but the external one is the one clients use.", port, internalTarget(env), port),
+		fmt.Sprintf("Add a port forward on the router: external TCP %d to %s on this host. The external and internal ports do not have to match, but the external one is the one clients use.", port, hostPort(internalTarget(env), port)),
 		"Check that the forward points at this host's current LAN address. A DHCP lease that moved sends the packets to whatever machine holds the old address now.",
 		"For IPv6 there is no forwarding: allow inbound TCP to the host's IPv6 address in the router's firewall instead.",
 	}
