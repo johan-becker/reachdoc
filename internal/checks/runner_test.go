@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,5 +227,57 @@ func TestResultBuilders(t *testing.T) {
 	}
 	if r.withErr(nil).Err != "underlying" {
 		t.Error("withErr(nil) must not clear an existing error")
+	}
+}
+
+// Ctrl-C cancels the context. Running the rest of the chain against a dead
+// context does not produce "not run", it produces a confident failure for
+// every network-facing check, because a cancelled dial is indistinguishable
+// from a dropped packet and a dropped packet is diagnosed as a firewall.
+func TestRunStopsWhenTheContextIsCancelled(t *testing.T) {
+	var ran []string
+	ctx, cancel := context.WithCancel(context.Background())
+	chain := []Check{
+		New("one", "One", func(context.Context, *Env) Result {
+			ran = append(ran, "one")
+			cancel() // the interrupt arrives while the first check is running
+			return Result{Status: StatusPass, Summary: "fine"}
+		}),
+		recordingCheck("two", StatusFail, &ran),
+		recordingCheck("three", StatusFail, &ran),
+	}
+
+	results := Run(ctx, &Env{State: NewState()}, chain)
+
+	if len(ran) != 1 {
+		t.Fatalf("checks actually run = %v, want only the first", ran)
+	}
+	if len(results) != len(chain) {
+		t.Fatalf("got %d results, want one per check", len(results))
+	}
+	for _, r := range results[1:] {
+		if r.Status != StatusBlocked {
+			t.Errorf("%s: status = %q, want %q", r.ID, r.Status, StatusBlocked)
+		}
+		if r.BlockedBy != InterruptedBy {
+			t.Errorf("%s: blocked_by = %q, want %q", r.ID, r.BlockedBy, InterruptedBy)
+		}
+		if !strings.Contains(r.Summary, "interrupted") {
+			t.Errorf("%s: summary = %q, want it to say the run was interrupted", r.ID, r.Summary)
+		}
+	}
+	if !Interrupted(results) {
+		t.Error("Interrupted() = false, want true")
+	}
+}
+
+func TestInterruptedIsNotAnOrdinaryBlock(t *testing.T) {
+	var ran []string
+	chain := []Check{
+		recordingCheck("one", StatusFail, &ran),
+		recordingCheck("two", StatusPass, &ran),
+	}
+	if Interrupted(Run(context.Background(), &Env{State: NewState()}, chain)) {
+		t.Error("a chain stopped by a failing check must not report as interrupted")
 	}
 }

@@ -6,6 +6,20 @@ import (
 	"time"
 )
 
+// InterruptedBy is the BlockedBy value on checks that were not run because the
+// run itself was stopped, as opposed to being blocked by an earlier failure.
+const InterruptedBy = "interrupted"
+
+// Interrupted reports whether a run was stopped before it finished.
+func Interrupted(results []Result) bool {
+	for _, r := range results {
+		if r.Status == StatusBlocked && r.BlockedBy == InterruptedBy {
+			return true
+		}
+	}
+	return false
+}
+
 // Run executes the chain in order.
 //
 // The first check that fails short-circuits the rest: every later check is
@@ -24,6 +38,21 @@ func Run(ctx context.Context, env *Env, chain []Check) []Result {
 	var blocker *Result
 
 	for _, c := range chain {
+		if err := ctx.Err(); err != nil {
+			// Ctrl-C. Running the rest against a dead context would not
+			// produce "not run", it would produce a confident failure for
+			// every network-facing check: a cancelled dial looks exactly like
+			// a dropped packet, and a dropped packet is diagnosed as a
+			// firewall. Say the run was interrupted instead.
+			results = append(results, Result{
+				ID:        c.ID(),
+				Title:     c.Title(),
+				Status:    StatusBlocked,
+				Summary:   "Not run: the run was interrupted.",
+				BlockedBy: InterruptedBy,
+			})
+			continue
+		}
 		if blocker != nil && !env.ContinueOnFail {
 			results = append(results, Result{
 				ID:        c.ID(),

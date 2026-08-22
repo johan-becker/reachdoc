@@ -64,6 +64,8 @@ func ErrForOutcome(o netprobe.DialOutcome, address string) error {
 		inner = os.ErrDeadlineExceeded
 	case netprobe.OutcomeUnreachable:
 		inner = syscall.EHOSTUNREACH
+	case netprobe.OutcomeCancelled:
+		inner = context.Canceled
 	default:
 		inner = errors.New("dial failed")
 	}

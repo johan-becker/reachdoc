@@ -178,3 +178,26 @@ func TestExitCodeFor(t *testing.T) {
 		})
 	}
 }
+
+// An interrupted run proves nothing. Saying "everything reachdoc can check is
+// working" and exiting 0 because the remaining checks were never run is the
+// most misleading thing this package could do.
+func TestInterruptedRunIsNotAPass(t *testing.T) {
+	results := []checks.Result{
+		{ID: "local_listener", Title: "Local listener", Status: checks.StatusPass, Summary: "listening"},
+		{ID: "local_firewall", Title: "Local firewall", Status: checks.StatusBlocked,
+			Summary: "Not run: the run was interrupted.", BlockedBy: checks.InterruptedBy},
+	}
+
+	doc := Build(target(t, "https://media.example.com"), results, runStart, time.Second)
+
+	if doc.ExitCode != ExitWarn {
+		t.Errorf("exit code = %d, want %d", doc.ExitCode, ExitWarn)
+	}
+	if doc.Verdict.Status != checks.StatusWarn {
+		t.Errorf("verdict status = %q, want warn", doc.Verdict.Status)
+	}
+	if !strings.Contains(doc.Verdict.Cause, "interrupted") {
+		t.Errorf("verdict cause = %q, want it to say the run was interrupted", doc.Verdict.Cause)
+	}
+}
