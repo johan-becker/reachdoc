@@ -123,3 +123,110 @@ jobs:
             GOCACHE=/tmp/reachdoc-gocache \
             GOMODCACHE=/tmp/reachdoc-gomodcache \
             unshare --net -- go test ./...
+
+  cross-build:
+    name: cross-compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      # The README says reachdoc builds wherever Go builds. The verify matrix
+      # proves three platforms by running the tests on them; this proves the
+      # rest compile, including the BSDs, which have no runner.
+      - name: build for every supported platform
+        shell: bash
+        run: |
+          set -eu
+          for pair in \
+            linux/amd64 linux/arm64 linux/arm \
+            darwin/amd64 darwin/arm64 \
+            windows/amd64 windows/arm64 \
+            freebsd/amd64 openbsd/amd64 netbsd/amd64
+          do
+            GOOS="${pair%/*}" GOARCH="${pair#*/}" go build ./... \
+              && echo "ok   $pair" \
+              || { echo "FAIL $pair"; exit 1; }
+          done
+
+  identity:
+    name: banner and README
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The banner is hand-written SVG served by GitHub's Markdown renderer,
+      # which sanitises anything it does not like. A malformed file, or one that
+      # grows a <style> block, a <script> or an external reference, renders as a
+      # broken image on the front page of the project.
+      - name: banner is well-formed, self-contained SVG
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+
+          path = "docs/assets/banner.svg"
+          root = ET.parse(path).getroot()
+          problems = []
+
+          if root.tag != "{http://www.w3.org/2000/svg}svg":
+              problems.append(f"root element is {root.tag}, not <svg>")
+          for attr, want in (("width", "1280"), ("height", "320"),
+                             ("viewBox", "0 0 1280 320"), ("role", "img")):
+              if root.get(attr) != want:
+                  problems.append(f'{attr}="{root.get(attr)}", expected "{want}"')
+          if not (root.get("aria-label") or "").endswith("banner"):
+              problems.append("aria-label must name the banner")
+
+          text = open(path, encoding="utf-8").read()
+          for banned in ("<style", "<script", "<image", "<foreignObject",
+                         "@import", "xlink:href", "href="):
+              if banned in text:
+                  problems.append(f"contains {banned!r}, which GitHub strips or blocks")
+          # Everything must be inline: the only URL allowed is the SVG namespace.
+          remote = [u for u in re.findall(r"https?://[^\"'\s)]+", text)
+                    if u != "http://www.w3.org/2000/svg"]
+          if remote:
+              problems.append("references " + ", ".join(sorted(set(remote))))
+
+          if problems:
+              print("\n".join("- " + p for p in problems))
+              sys.exit(1)
+          print(f"{path}: well-formed, self-contained, {len(text)} bytes")
+          PY
+
+      - name: README opens with the banner
+        shell: bash
+        run: |
+          head -1 README.md | grep -qxF '![reachdoc banner](docs/assets/banner.svg)' \
+            || { echo "README.md must start with the banner image"; exit 1; }
+          echo "README.md opens with the banner"
+
+      - name: every relative link in the docs points at a file that exists
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          broken = []
+          for doc in sorted(pathlib.Path(".").glob("*.md")):
+              body = doc.read_text(encoding="utf-8")
+              for target in re.findall(r"\]\(([^)\s]+)\)", body):
+                  if re.match(r"^(https?:|mailto:|#)", target):
+                      continue
+                  target = target.split("#", 1)[0]
+                  if target and not pathlib.Path(target).exists():
+                      broken.append(f"{doc}: {target}")
+
+          if broken:
+              print("\n".join("- " + b for b in broken))
+              sys.exit(1)
+          print("every relative link resolves")
+          PY
