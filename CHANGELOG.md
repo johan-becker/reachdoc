@@ -9,31 +9,6 @@ the release: fields are added, never removed or repurposed, without incrementing
 
 ## [Unreleased]
 
-### Changed
-
-- **reachdoc is licensed under the Apache License, Version 2.0.** It is open
-  source, under an OSI-approved licence. Use in production is free at any
-  organisation size, commercially or not, including inside a closed-source
-  product and as a hosted, managed, embedded or resold service. Redistribution
-  carries the usual Apache-2.0 conditions: keep the notices, ship the licence,
-  pass on `NOTICE`, and say which files you changed. Section 3 grants an
-  express patent licence from every contributor and terminates it for anyone
-  who brings a patent suit over the software. The text in `LICENSE` is the
-  unmodified Apache-2.0 as published by the Apache Software Foundation.
-
-### Added
-
-- **`TRADEMARKS.md`.** The code licence grants no rights in the reachdoc name or
-  logo. Nominative use ("works with reachdoc", "a fork of reachdoc") is fine;
-  shipping a fork, distribution, hosted service or product *under* the name, or
-  claiming an official domain, package or handle, is not.
-- **`NOTICE`.** The attribution file that Apache-2.0 section 4(d) asks
-  redistributors to pass on.
-- **`DCO`, and contributor terms in `CONTRIBUTING.md`.** Contributions are taken
-  under the Developer Certificate of Origin 1.1 with `Signed-off-by` required.
-  Contributions are licensed under Apache-2.0 on the same terms as the rest of
-  the project, patent grant included. Contributors keep their copyright.
-
 ### Fixed
 
 - **nftables is read one address family at a time.** `nft list ruleset` prints a table
@@ -88,8 +63,28 @@ service presets that speak the user's language, a remediation script it prints a
 refuses to run, a watch mode for a problem that comes and goes, a long-form explanation
 of every check, and four output modes over one documented set of exit codes.
 
+Licence: reachdoc 0.2.0 is released under the [Apache License, Version 2.0](LICENSE).
+`LICENSE` is the unmodified text as published by the Apache Software Foundation,
+and `NOTICE` carries the attribution that section 4(d) asks every redistributor to
+pass on. Use is free at any organisation size, in production or out of it,
+commercially or not, including inside a closed-source product and as a hosted,
+managed, embedded or resold service; section 3 grants an express patent licence
+from every contributor and withdraws it from anyone who sues over patents in the
+software.
+
 ### Added
 
+- **`TRADEMARKS.md`.** The code licence grants rights in the code, not in the name:
+  Apache-2.0 section 6 withholds trade mark rights expressly. Nominative use
+  ("works with reachdoc", "a fork of reachdoc") is fine; shipping a fork,
+  distribution, hosted service or product *under* the name, or claiming an
+  official domain, package, namespace or handle, is not.
+- **`DCO`, and contributor terms in `CONTRIBUTING.md`.** Contributions are taken
+  under the Developer Certificate of Origin 1.1, whose text ships verbatim as
+  `DCO`, with `Signed-off-by` required on every commit. Under Apache-2.0
+  section 5 a contribution is licensed under the same terms as the project by
+  default, patent grant included, with no separate agreement to sign;
+  contributors keep their copyright.
 - **Automatic port mapping discovery (step 9).** reachdoc asks the router over UPnP IGD,
   NAT-PMP (RFC 6886) and PCP (RFC 6887) whether it already forwards the port — and, where
   UPnP answers, *to which machine*. A mapping that points at the host that took over the
