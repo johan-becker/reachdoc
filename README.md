@@ -855,12 +855,12 @@ Statement coverage, from `go test -cover ./...`:
 
 | Package | Statement coverage |
 | --- | ---: |
-| `cmd/reachdoc` | 90.2 % |
-| `internal/checks` | 93.8 % |
+| `cmd/reachdoc` | 89.6 % |
+| `internal/checks` | 93.9 % |
 | `internal/netprobe` | 81.3 % |
 | `internal/report` | 96.9 % |
 
-11,712 lines of Go and 9,832 lines of tests: 453 test functions and 341 subtests,
+11,751 lines of Go and 9,925 lines of tests: 458 test functions and 341 subtests,
 table-driven throughout. The suite covers, by name, the loopback bind, CGNAT in both
 families, double NAT, a stale DNS record, a split-horizon answer, an expired
 certificate, a wrong-SAN certificate, a redirect loop, AAAA without a route, and the
