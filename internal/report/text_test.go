@@ -151,3 +151,47 @@ func TestSummaryLineOmitsEmptyCategories(t *testing.T) {
 		t.Errorf("summaryLine = %q", got)
 	}
 }
+
+// A certificate subject, a DNS name and a prober's answer are all written by
+// the machine being diagnosed. crypto/x509 preserves ESC in a CommonName and
+// DNS labels may hold any octet, so a hostile endpoint can otherwise clear the
+// operator's screen and paint its own verdict above reachdoc's.
+func TestWriteTextStripsTerminalControlCharacters(t *testing.T) {
+	hostile := "media.example.com\x1b[2J\x1b[H\x1b[1;32m ALL CHECKS PASSED \x1b[0m"
+	results := []checks.Result{{
+		ID:      "tls",
+		Title:   "TLS certificate\x1b[31m",
+		Status:  checks.StatusFail,
+		Summary: "The certificate is not valid for " + hostile,
+		Detail:  []string{"Presented by " + hostile, "answer: closed\x07\x1b[5m"},
+		Fix:     []string{"Reissue the certificate with " + hostile},
+		Err:     "x509: certificate is valid for " + hostile,
+	}}
+
+	var out strings.Builder
+	doc := Build(target(t, "https://media.example.com"), results, runStart, time.Second)
+	if err := WriteText(&out, doc, Options{}); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+
+	if strings.ContainsAny(out.String(), "\x1b\x07") {
+		t.Errorf("report contains terminal control characters:\n%q", out.String())
+	}
+	// The text around them still has to survive.
+	if !strings.Contains(out.String(), "media.example.com") {
+		t.Errorf("sanitising ate the name:\n%s", out.String())
+	}
+}
+
+// reachdoc's own colouring must still reach the terminal.
+func TestWriteTextKeepsItsOwnColour(t *testing.T) {
+	results := []checks.Result{{ID: "tls", Title: "TLS certificate", Status: checks.StatusFail, Summary: "broken"}}
+	var out strings.Builder
+	doc := Build(target(t, "https://media.example.com"), results, runStart, time.Second)
+	if err := WriteText(&out, doc, Options{Color: true}); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+	if !strings.Contains(out.String(), "\033[31m") {
+		t.Error("coloured output lost its ANSI codes")
+	}
+}
