@@ -9,7 +9,44 @@ the release: fields are added, never removed or repurposed, without incrementing
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **Firewall rulesets are read the way the kernel evaluates them.** `iptables` and
+  `nftables` follow jumps into user chains, so a port opened by ufw, firewalld, Docker
+  or fail2ban — all of which leave the input policy at `DROP` and put their accept
+  rules elsewhere — is no longer reported as blocked. `nftables` reads the port
+  expression positionally instead of matching every number on the line, so packet and
+  byte counters are no longer mistaken for ports. `pf` compares the port field
+  numerically instead of by substring, so a rule about 8096 no longer decides the
+  verdict for port 80. `ufw limit` counts as allowing a port. firewalld reads every
+  active zone, not only the default one. Where a ruleset can only be read in part, the
+  answer is a warning rather than a confident "blocked".
+- **Contradictory firewall tools produce a warning, not a verdict.** A tool reporting a
+  port blocked while its own state is unknown no longer falls through to "the firewall
+  allows this port".
+- **Self-signed server certificates are recognised.** The check no longer requires the
+  certificate to be a CA, which most self-signed leaves are not, and no longer
+  misdiagnoses them as a missing intermediate.
+- **No remediation asks a public authority for a certificate for an IP address.**
+- **The certificate expiry warning starts under 21 days**, not at 21.
+- **A link-local IPv6 default gateway is probed through its own interface**, so
+  `default via fe80::1 dev eth0` no longer looks like a router that never answers.
+- **Steps that read local state skip a target that is not this machine.** LAN
+  reachability and the dual-stack step no longer report on this host while naming
+  another one.
+- **Ctrl-C stops the run.** Remaining checks are recorded as not run instead of being
+  executed against a cancelled context, where a cancelled dial looked exactly like a
+  firewall dropping packets. An interrupted run exits 2, never 0.
+- **`--public-ip` turns public-address discovery off**, as the README and SECURITY.md
+  have always said it does, instead of discovering the other address family anyway.
+- **Every probe ignores `HTTP_PROXY` and `HTTPS_PROXY`**, so the HTTP check measures
+  the service rather than a proxy, and the target is not disclosed to one.
+- **Credentials in an external prober's URL are redacted** in the report and in
+  `--json`.
+- **Terminal control characters from remote input are stripped** from the text report,
+  so a certificate subject or DNS name cannot repaint the operator's screen.
+- **An IPv4-mapped IPv6 target literal is treated as IPv4.**
+- **"No route to host" is no longer reported as a firewall dropping packets.**
 
 ## [0.1.0] - 2026-08-22
 

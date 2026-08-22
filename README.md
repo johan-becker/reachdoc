@@ -64,9 +64,11 @@ FreeBSD, OpenBSD and NetBSD across `amd64`, `arm64` and `arm`, and runs the test
 Linux, macOS and Windows.
 
 **Run it on the machine that serves the service.** reachdoc reads local sockets, the
-local firewall and the local routing table, so step 1 fails immediately if the target
-is served somewhere else. That is deliberate: pointed at a host it is not running on,
-its answers would be guesses.
+local firewall and the local routing table. Pointed at an IP address that is not one of
+this machine's own, every step that reads local state — the listening socket, the
+firewall, the LAN address, the IPv6 situation — skips itself and says so, and the steps
+that can still tell the truth from here (DNS, TLS, HTTP) run as usual. That is
+deliberate: those local answers would be about the wrong machine.
 
 ## 3. A real run
 
@@ -347,9 +349,12 @@ steps skipped. Pass a URL to be explicit.
 ### JSON
 
 `--json` writes one document whose shape is fixed by `schema_version`. Fields are
-added, never removed or repurposed, without incrementing it. Every result carries the
-same five keys plus a per-check `facts` object, which is the part worth scripting
-against; `summary` and `detail` are prose and may be reworded between releases.
+added, never removed or repurposed, without incrementing it. Every result carries `id`,
+`title`, `status`, `summary` and `duration_ms`. A check that actually ran also carries a
+per-check `facts` object, which is the part worth scripting against; `detail`, `fix`,
+`error` and `blocked_by` appear only when they have content, so a skipped or blocked
+result has no `facts` and `.results[] | .facts.x` is `null` for it. `summary` and
+`detail` are prose and may be reworded between releases.
 
 ```console
 $ reachdoc --json ... | jq -r '.results[] | "\(.status)\t\(.id)"'
@@ -452,14 +457,30 @@ a silently chosen default.
 ## 9. Accuracy and limits
 
 - **It must run on the host that serves the service.** Step 1 looks for a listening
-  socket on this machine; pointed anywhere else it fails immediately and the chain
-  stops. `--continue` runs the rest, but treat the local steps as meaningless then.
+  socket on this machine. Pointed at an address that is not this machine's, steps 1, 2,
+  4 and 12 skip — they would otherwise report on the wrong host — and the rest of the
+  chain runs. A hostname target is assumed to be this host, because that is what
+  reachdoc is for; nothing can check that assumption from here.
 - **TCP only.** A UDP service (WireGuard, DNS, game servers) is out of scope; nothing
   in the chain probes UDP.
 - **Firewall inspection degrades to a warning.** `pfctl`, `iptables` and `nft` need
-  root to list rules, and the transcripts above show what an unprivileged run looks
-  like: `pf: pf state could not be determined`, plus the command to check by hand.
-  reachdoc warns; it never guesses that a firewall is open.
+  root to list rules. An unprivileged run reports what it could not read rather than
+  guessing — `pf: pf state could not be determined`, plus the command to check by hand:
+
+  ```console
+   !  Local firewall              The local firewall state for port 8096 could not be established
+                                  with certainty.
+          pf: pf state could not be determined.
+          macos-application-firewall: The macOS application firewall is off.
+          fix
+            1. Re-run with sudo for a definite answer, or check the rule list by hand using the
+               commands below.
+            2. Add to /etc/pf.conf: pass in proto tcp from any to any port 8096
+            3. sudo pfctl -f /etc/pf.conf
+  ```
+
+  reachdoc warns; it never guesses that a firewall is open, and it never asserts that
+  one is closed from a ruleset it could only partly read.
 - **`--wan-ip` is the only way to tell double NAT from carrier-grade NAT.** reachdoc
   cannot log in to your router. Without it, CGNAT is still detected whenever this host
   or the echoed public address is inside `100.64.0.0/10`.
