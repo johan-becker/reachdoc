@@ -201,3 +201,56 @@ func TestInterruptedRunIsNotAPass(t *testing.T) {
 		t.Errorf("verdict cause = %q, want it to say the run was interrupted", doc.Verdict.Cause)
 	}
 }
+
+// A passing service preset carries its advice in Fix, and the verdict is where
+// that advice belongs: everything reachable, and the service still refusing
+// the request.
+func TestVerdictCarriesThePresetAdviceWhenNothingIsBroken(t *testing.T) {
+	results := []checks.Result{
+		{ID: "service", Title: "Service preset", Status: checks.StatusPass,
+			Summary: "Diagnosing nextcloud on port 443.",
+			Fix:     []string{"occ config:system:set trusted_domains 1 --value=cloud.example.com"}},
+		{ID: "http", Title: "HTTP response", Status: checks.StatusPass, Summary: "answered 200 OK"},
+	}
+	doc := Build(target(t, "https://cloud.example.com"), results, runStart, time.Second)
+
+	if doc.Verdict.Status != checks.StatusPass {
+		t.Fatalf("verdict = %q, want pass", doc.Verdict.Status)
+	}
+	if len(doc.Verdict.Fix) != 1 || !strings.Contains(doc.Verdict.Fix[0], "trusted_domains") {
+		t.Errorf("verdict fix = %v, want the preset's advice", doc.Verdict.Fix)
+	}
+	if !strings.Contains(doc.Verdict.Cause, "the service's own configuration") {
+		t.Errorf("verdict cause = %q", doc.Verdict.Cause)
+	}
+}
+
+// A preset that warned has its own line in the report already; the verdict
+// names the warning rather than repeating the advice under a clean bill.
+func TestVerdictDoesNotBorrowAdviceFromAWarningPreset(t *testing.T) {
+	results := []checks.Result{
+		{ID: "service", Title: "Service preset", Status: checks.StatusWarn,
+			Summary: "nextcloud is being diagnosed on port 9096.",
+			Fix:     []string{"occ config:system:set trusted_domains 1 --value=cloud.example.com"}},
+	}
+	doc := Build(target(t, "https://cloud.example.com"), results, runStart, time.Second)
+
+	if doc.Verdict.Status != checks.StatusWarn {
+		t.Fatalf("verdict = %q, want warn", doc.Verdict.Status)
+	}
+	if !strings.Contains(doc.Verdict.Cause, "port 9096") {
+		t.Errorf("verdict cause = %q, want the warning itself", doc.Verdict.Cause)
+	}
+}
+
+func TestVerdictWithoutAPresetSaysNothingAboutOne(t *testing.T) {
+	results := []checks.Result{{ID: "http", Title: "HTTP response", Status: checks.StatusPass, Summary: "answered 200 OK"}}
+	doc := Build(target(t, "https://cloud.example.com"), results, runStart, time.Second)
+
+	if len(doc.Verdict.Fix) != 0 {
+		t.Errorf("verdict fix = %v, want none", doc.Verdict.Fix)
+	}
+	if strings.Contains(doc.Verdict.Cause, "own configuration") {
+		t.Errorf("verdict cause = %q", doc.Verdict.Cause)
+	}
+}

@@ -25,6 +25,12 @@ type Target struct {
 	Path string `json:"path"`
 	// IP is set when Host is an IP literal rather than a name.
 	IP netip.Addr `json:"-"`
+
+	// portDefaulted and schemeDefaulted record which parts reachdoc chose
+	// rather than read out of the target. A preset fills those in and leaves
+	// everything the user actually typed alone.
+	portDefaulted   bool
+	schemeDefaulted bool
 }
 
 // IsIP reports whether the target was given as an IP address.
@@ -130,6 +136,7 @@ func ParseTarget(raw string, portOverride int) (Target, error) {
 	case portOverride != 0:
 		t.Port = portOverride
 	case portStr != "":
+		t.portDefaulted = false
 		n, err := strconv.Atoi(portStr)
 		if err != nil {
 			return Target{}, fmt.Errorf("invalid port %q in %q", portStr, raw)
@@ -137,10 +144,13 @@ func ParseTarget(raw string, portOverride int) (Target, error) {
 		t.Port = n
 	case t.Scheme == "http":
 		t.Port = 80
+		t.portDefaulted = true
 	case t.Scheme == "https":
 		t.Port = 443
+		t.portDefaulted = true
 	default:
 		t.Port = DefaultPort
+		t.portDefaulted = true
 	}
 	if t.Port < 1 || t.Port > 65535 {
 		return Target{}, fmt.Errorf("port %d is out of range 1-65535", t.Port)
@@ -148,6 +158,7 @@ func ParseTarget(raw string, portOverride int) (Target, error) {
 
 	if !schemeGiven {
 		t.Scheme = schemeForPort(t.Port)
+		t.schemeDefaulted = true
 	}
 
 	if addr, err := netip.ParseAddr(strings.Trim(t.Host, "[]")); err == nil {
@@ -161,6 +172,33 @@ func ParseTarget(raw string, portOverride int) (Target, error) {
 	}
 
 	return t, nil
+}
+
+// ApplyPreset fills in whatever the target did not say from a service preset:
+// the port when none was given, and the scheme when none was given and no port
+// implied one. What the user typed always wins -- a preset is a default, not an
+// override, or "reachdoc --preset jellyfin host:9096" would silently diagnose
+// the wrong port.
+func ApplyPreset(t Target, preset *Preset) Target {
+	if preset == nil || preset.Port() == 0 {
+		return t
+	}
+	// A bare hostname says nothing at all, so the preset supplies both. A
+	// scheme without a port already implies its own port -- "https://host"
+	// means 443, and a preset must not quietly move it, because that is the
+	// reverse proxy in front of the service and a perfectly ordinary thing to
+	// diagnose.
+	if t.portDefaulted && t.schemeDefaulted {
+		t.Port = preset.Port()
+		t.Scheme = preset.Scheme
+		t.portDefaulted, t.schemeDefaulted = false, false
+		return t
+	}
+	if t.schemeDefaulted && preset.Covers(t.Port) {
+		t.Scheme = preset.Scheme
+		t.schemeDefaulted = false
+	}
+	return t
 }
 
 // schemeForPort maps the ports where the protocol is unambiguous. Everything

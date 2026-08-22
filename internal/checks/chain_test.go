@@ -4,6 +4,7 @@ import "testing"
 
 func TestChainOrderIsStable(t *testing.T) {
 	want := []string{
+		"service",
 		"local_listener",
 		"local_firewall",
 		"host_interfaces",

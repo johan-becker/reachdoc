@@ -9,6 +9,7 @@ package checks
 // noise -- which is why the runner stops there unless told otherwise.
 func Chain() []Check {
 	return []Check{
+		ServicePreset(),        // 0. what is being diagnosed, and what breaks it
 		LocalListener(),        // 1. is anything listening, and on which interface
 		LocalFirewall(),        // 2. does this host let the port in
 		HostInterfaces(),       // 3. what addresses does this host have

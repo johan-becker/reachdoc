@@ -20,6 +20,17 @@ the release: fields are added, never removed or repurposed, without incrementing
   external-address request and PCP's `ANNOUNCE` with a zero lifetime. A test inspects
   every datagram and every SOAPAction that leaves the process, because a mapping request
   differs from an address request by two bytes.
+- **Service presets.** `--preset nextcloud|jellyfin|immich|home-assistant|plex|
+  vaultwarden|gitea|minecraft` supplies the service's default port and scheme and adds a
+  first step carrying the failures peculiar to that service — the ones that answer the
+  packet and refuse the request. Nextcloud's `trusted_domains`, Home Assistant's
+  `use_x_forwarded_for`/`trusted_proxies`, Vaultwarden's insistence on a secure context,
+  Immich's collision with nginx's 1 MB upload limit, Gitea's `ROOT_URL`, Plex's relay
+  hiding a broken port forward. The advice appears under the verdict when nothing else
+  is broken, which is exactly when the service's own configuration is what is left. A
+  preset is a default and never overrides a port or a scheme that was typed.
+  `--list-presets` prints them; `--preset-file FILE` adds your own and replaces
+  built-ins by name.
 - **Path MTU and MSS (step 7).** The failure that looks like nothing: TCP connects,
   small responses arrive, and anything larger hangs forever, because a too-big packet is
   dropped and the ICMP that would say so is filtered. reachdoc reports the MTU of the

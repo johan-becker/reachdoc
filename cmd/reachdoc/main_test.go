@@ -32,6 +32,7 @@ func fakeEnv(mutate func(*checks.Env)) envFactory {
 			WANHint:        opts.wanIP,
 			GOOS:           "linux",
 			Now:            func() time.Time { return fixedNow },
+			Preset:         opts.presetDef,
 			TLSRoots:       x509.NewCertPool(),
 			State:          checks.NewState(),
 
@@ -553,5 +554,111 @@ func TestProxyRangesFileIsAUsageErrorWhenItCannotBeRead(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "--proxy-ranges") {
 		t.Errorf("stderr = %q, want it to name the flag", errOut.String())
+	}
+}
+
+func TestPresetSuppliesThePortAndScheme(t *testing.T) {
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"--preset=jellyfin", "media.example.com"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if opts.parsedTarget.Port != 8096 || opts.parsedTarget.Scheme != "http" {
+		t.Errorf("target = %s (%s), want port 8096 over http", opts.parsedTarget, opts.parsedTarget.Scheme)
+	}
+	if opts.presetDef == nil || opts.presetDef.Name != "jellyfin" {
+		t.Errorf("preset = %v", opts.presetDef)
+	}
+}
+
+// A preset is a default. What the user typed has to survive it.
+func TestPresetDoesNotOverrideAnExplicitPort(t *testing.T) {
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"--preset=jellyfin", "--port=9096", "media.example.com"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if opts.parsedTarget.Port != 9096 {
+		t.Errorf("port = %d, want 9096", opts.parsedTarget.Port)
+	}
+}
+
+func TestUnknownPresetNamesTheOnesThatExist(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--preset=owncloud", "cloud.example.com"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitUsage {
+		t.Fatalf("exit = %d, want %d", code, report.ExitUsage)
+	}
+	for _, want := range []string{"owncloud", "nextcloud", "--list-presets"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("stderr does not mention %q: %s", want, errOut.String())
+		}
+	}
+}
+
+func TestListPresetsPrintsTheTableAndExitsZero(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--list-presets"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitOK {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitOK, errOut.String())
+	}
+	for _, want := range []string{"nextcloud", "jellyfin", "home-assistant", "also known as homeassistant, hass", "25565", "--preset-file"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the listing does not contain %q\n---\n%s", want, out.String())
+		}
+	}
+}
+
+func TestPresetFileAddsAndOverrides(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "presets.json")
+	if err := os.WriteFile(path, []byte(`{"presets":[
+	  {"name":"paperless","ports":[8000],"scheme":"http","summary":"Paperless-ngx",
+	   "gotchas":["PAPERLESS_URL has to name the external address or every upload is rejected as a CSRF failure."],
+	   "fix":["Set PAPERLESS_URL and restart."]}
+	]}`), 0o600); err != nil {
+		t.Fatalf("writing the preset file: %v", err)
+	}
+
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"--preset-file=" + path, "--preset=paperless", "docs.example.com"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if opts.parsedTarget.Port != 8000 {
+		t.Errorf("port = %d, want 8000", opts.parsedTarget.Port)
+	}
+	if _, ok := opts.presets.Lookup("jellyfin"); !ok {
+		t.Error("a user's file must add to the built-in presets, not replace the set")
+	}
+}
+
+func TestPresetFileIsAUsageErrorWhenItCannotBeRead(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--preset-file=/nonexistent/presets.json", "media.example.com"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitUsage {
+		t.Fatalf("exit = %d, want %d", code, report.ExitUsage)
+	}
+	if !strings.Contains(errOut.String(), "--preset-file") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+// When every packet arrives and the service still refuses the request, the
+// preset's own advice is the last useful thing reachdoc can say, so the
+// verdict has to carry it.
+func TestPresetAdviceReachesTheVerdictOnAHealthyHost(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--color=never", "--preset=jellyfin", "media.example.com"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitOK {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitOK, out.String())
+	}
+	for _, want := range []string{
+		"NOTHING BROKEN HERE",
+		"the service's own configuration",
+		"Published server URLs",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the report does not contain %q\n---\n%s", want, out.String())
+		}
 	}
 }
