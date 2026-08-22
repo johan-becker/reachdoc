@@ -410,3 +410,30 @@ func Clock(start time.Time, step time.Duration) func() time.Time {
 		return cur
 	}
 }
+
+// PortMapper implements netprobe.PortMapper from a fixed list, and records
+// what it was asked about.
+type PortMapper struct {
+	List []netprobe.PortMapSupport
+	Err  error
+
+	Ports []int
+}
+
+func (p *PortMapper) Discover(_ context.Context, _ []netprobe.Gateway, port int, _ string) ([]netprobe.PortMapSupport, error) {
+	p.Ports = append(p.Ports, port)
+	return p.List, p.Err
+}
+
+// Mapping is a shorthand for building a port mapping in a table.
+func Mapping(externalPort int, internalAddrPort string, description string) netprobe.PortMapping {
+	ap := netip.MustParseAddrPort(internalAddrPort)
+	return netprobe.PortMapping{
+		Protocol:     "TCP",
+		ExternalPort: externalPort,
+		InternalPort: int(ap.Port()),
+		InternalAddr: ap.Addr(),
+		Description:  description,
+		Enabled:      true,
+	}
+}
