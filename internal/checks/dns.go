@@ -33,6 +33,8 @@ func runDNS(ctx context.Context, env *Env) Result {
 	aaaa, aaaaErr := lookupIP(ctx, env, env.Resolver, "ip6", host)
 	chain, chainErr := lookupCNAME(ctx, env, env.Resolver, host)
 
+	env.State.DNSA, env.State.DNSAAAA = a, aaaa
+
 	res := Result{Facts: map[string]any{
 		"host":     host,
 		"resolver": env.Resolver.Name(),
