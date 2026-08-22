@@ -1,0 +1,77 @@
+name: Feature request
+description: Propose a new check, a new platform, or a change to the report
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        reachdoc answers one question — why can't anyone reach this service — and each
+        check earns its place by naming a cause a person can then fix. Proposals that
+        make an existing diagnosis more certain are usually stronger than proposals
+        that add a new one.
+
+        Two things this project will not take: a third-party module (the standard
+        library is the whole dependency list), and a test that touches the network.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The situation reachdoc gets wrong today
+      description: >
+        The concrete setup, and what reachdoc says about it now. "It should also check
+        X" is much easier to act on when it comes with the evening X cost you.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What reachdoc should do instead
+      description: If it is a new check, where in the twelve-step chain does it belong, and why there?
+    validations:
+      required: true
+
+  - type: textarea
+    id: detection
+    attributes:
+      label: How the condition can be detected
+      description: >
+        The file, command or protocol exchange that reveals it, and how reliable that
+        is without root privileges. Include sample output if you have it.
+    validations:
+      required: false
+
+  - type: textarea
+    id: fix
+    attributes:
+      label: The fix reachdoc should print
+      description: >
+        The numbered, copy-pasteable steps a person should follow once the check
+        fires. This is the part that makes a check useful.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: Which platforms would this apply to
+      multiple: true
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - BSD
+        - All of them
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: This needs no third-party module.
+          required: true
+        - label: I searched the existing issues.
+          required: true
