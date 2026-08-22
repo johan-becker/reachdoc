@@ -765,3 +765,195 @@ func TestFixScriptOnAHealthyHostIsEmptyOnPurpose(t *testing.T) {
 		t.Errorf("an empty script has to say why:\n%s", out.String())
 	}
 }
+
+func TestQuietPrintsTheVerdictAndNothingElse(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--quiet", "http://media.example.com:8096"}, &out, &errOut,
+		fakeEnv(func(env *checks.Env) {
+			env.Listeners = &fake.Listeners{List: []netprobe.Listener{
+				fake.Listening("127.0.0.1:8096", 4242, "jellyfin"),
+			}}
+		}))
+
+	if code != report.ExitFail {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitFail, out.String())
+	}
+	got := out.String()
+	if strings.Count(got, "\n") != 1 {
+		t.Fatalf("--quiet printed more than one line:\n%s", got)
+	}
+	if !strings.HasPrefix(got, "fail  Local listener:") {
+		t.Errorf("quiet line = %q", got)
+	}
+	if !strings.Contains(got, "loopback") {
+		t.Errorf("the cause is missing: %q", got)
+	}
+	for _, unwanted := range []string{"MOST LIKELY CAUSE", "Not run", "reachdoc 0.1.0"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("--quiet leaked %q: %s", unwanted, got)
+		}
+	}
+}
+
+func TestQuietOnACleanRunStillExitsZero(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--quiet", "http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitOK {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitOK, out.String())
+	}
+	if !strings.HasPrefix(out.String(), "pass  ") {
+		t.Errorf("quiet line = %q", out.String())
+	}
+}
+
+func TestOnlyOneOutputModeAtATime(t *testing.T) {
+	tests := [][]string{
+		{"--json", "--quiet", "media.example.com"},
+		{"--quiet", "--fix-script", "media.example.com"},
+		{"--json", "--fix-script", "media.example.com"},
+		{"--watch=30s", "--quiet", "media.example.com"},
+		{"--watch=30s", "--json", "media.example.com"},
+	}
+	for _, args := range tests {
+		t.Run(strings.Join(args[:2], " "), func(t *testing.T) {
+			var out, errOut strings.Builder
+			if code := run(args, &out, &errOut, fakeEnv(nil)); code != report.ExitUsage {
+				t.Fatalf("exit = %d, want %d", code, report.ExitUsage)
+			}
+			if !strings.Contains(errOut.String(), "pick one") {
+				t.Errorf("stderr = %q", errOut.String())
+			}
+		})
+	}
+}
+
+func TestNoColorIsTheSameAsColorNever(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"--no-color", "media.example.com"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if opts.color != "never" {
+		t.Errorf("color = %q, want never", opts.color)
+	}
+}
+
+func TestNoColorAndColorAlwaysContradictEachOther(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--no-color", "--color=always", "media.example.com"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitUsage {
+		t.Fatalf("exit = %d, want %d", code, report.ExitUsage)
+	}
+	if !strings.Contains(errOut.String(), "opposite things") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+// Everything that is not a terminal gets the ASCII glyphs and no escapes: a
+// pipe, a log file, a CI transcript, a NO_COLOR environment.
+func TestAPipedReportIsPlainASCII(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	var out, errOut strings.Builder
+	if code := run([]string{"http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil)); code != report.ExitOK {
+		t.Fatalf("exit = %d\n%s", code, out.String())
+	}
+	got := out.String()
+	if strings.Contains(got, "\033[") {
+		t.Errorf("ANSI escapes reached a pipe:\n%q", got)
+	}
+	if !strings.Contains(got, " +  Local listener") {
+		t.Errorf("a piped report has to use the ASCII glyphs:\n%s", got)
+	}
+	if strings.ContainsAny(got, "✓✗") {
+		t.Errorf("the marked glyphs reached a pipe:\n%s", got)
+	}
+}
+
+func TestColorAlwaysBringsTheMarkedGlyphsWithIt(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	var out, errOut strings.Builder
+	if code := run([]string{"--color=always", "http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil)); code != report.ExitOK {
+		t.Fatalf("exit = %d\n%s", code, out.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, "\033[") {
+		t.Errorf("--color=always produced no colour:\n%q", got)
+	}
+	// The glyph is wrapped in its own colour, so the two are not adjacent.
+	if !strings.Contains(got, "✓") || !strings.Contains(got, "Local listener") {
+		t.Errorf("colour and glyphs are one decision:\n%s", got)
+	}
+}
+
+func TestNoColorEnvironmentSuppressesBoth(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	var out, errOut strings.Builder
+	if code := run([]string{"--color=always", "http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil)); code != report.ExitOK {
+		t.Fatalf("exit = %d\n%s", code, out.String())
+	}
+	got := out.String()
+	if strings.Contains(got, "\033[") || strings.ContainsAny(got, "✓✗") {
+		t.Errorf("NO_COLOR has to win over --color=always:\n%q", got)
+	}
+}
+
+// The exit codes are an interface: scripts depend on them, so every output
+// mode has to return the same one for the same run.
+func TestExitCodesAreHonouredInEveryOutputMode(t *testing.T) {
+	hosts := map[string]struct {
+		mutate func(*checks.Env)
+		want   int
+	}{
+		"a healthy host": {mutate: nil, want: report.ExitOK},
+		"a failure": {want: report.ExitFail, mutate: func(env *checks.Env) {
+			env.Listeners = &fake.Listeners{List: []netprobe.Listener{fake.Listening("127.0.0.1:8096", 4242, "jellyfin")}}
+		}},
+		"a warning only": {want: report.ExitWarn, mutate: func(env *checks.Env) {
+			env.Firewall = &fake.Firewall{List: []netprobe.FirewallStatus{{
+				Tool: "ufw", Present: true, PortAllowed: netprobe.Unknown,
+				Summary: "The ufw status could not be read.",
+			}}}
+		}},
+	}
+	modes := map[string][]string{
+		"report":     {},
+		"quiet":      {"--quiet"},
+		"json":       {"--json"},
+		"fix-script": {"--fix-script"},
+	}
+	for hostName, host := range hosts {
+		for modeName, flags := range modes {
+			t.Run(hostName+" as "+modeName, func(t *testing.T) {
+				var out, errOut strings.Builder
+				args := append(append([]string{}, flags...), "http://media.example.com:8096")
+				code := run(args, &out, &errOut, fakeEnv(host.mutate))
+				if code != host.want {
+					t.Errorf("exit = %d, want %d\n%s", code, host.want, out.String())
+				}
+				if out.Len() == 0 {
+					t.Error("no output at all")
+				}
+			})
+		}
+	}
+}
+
+func TestUsageErrorsAlwaysExitThree(t *testing.T) {
+	for _, args := range [][]string{
+		{},
+		{"--port=70000", "media.example.com"},
+		{"--timeout=0", "media.example.com"},
+		{"--color=purple", "media.example.com"},
+		{"--external", "media.example.com"},
+		{"--preset=owncloud", "media.example.com"},
+		{"--explain=nonsense"},
+		{"--watch=1s", "media.example.com"},
+		{"media.example.com", "other.example.com"},
+	} {
+		var out, errOut strings.Builder
+		if code := run(args, &out, &errOut, fakeEnv(nil)); code != report.ExitUsage {
+			t.Errorf("%v: exit = %d, want %d", args, code, report.ExitUsage)
+		}
+	}
+}

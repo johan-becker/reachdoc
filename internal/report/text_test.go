@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/johan-becker/reachdoc/internal/checks"
 )
@@ -231,5 +232,118 @@ func TestWriteExplanationSanitisesWhatItPrints(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "\033[31m") {
 		t.Errorf("a control sequence reached the terminal: %q", out.String())
+	}
+}
+
+// The ASCII set is what goes into a pipe, a log file or a CI transcript. The
+// marked set is used only where colour is.
+func TestGlyphSetsAreOneColumnAndDistinct(t *testing.T) {
+	statuses := []checks.Status{
+		checks.StatusPass, checks.StatusWarn, checks.StatusFail,
+		checks.StatusSkip, checks.StatusBlocked,
+	}
+	for _, marked := range []bool{false, true} {
+		seen := map[string]checks.Status{}
+		for _, status := range statuses {
+			glyph, color := glyphFor(status, marked)
+			if n := utf8.RuneCountInString(glyph); n != 1 {
+				t.Errorf("marked=%v: the glyph for %s is %d runes (%q); the title column lines up on one", marked, status, n, glyph)
+			}
+			if other, ok := seen[glyph]; ok {
+				t.Errorf("marked=%v: %s and %s share the glyph %q", marked, status, other, glyph)
+			}
+			seen[glyph] = status
+			if color == "" {
+				t.Errorf("%s has no colour", status)
+			}
+		}
+	}
+}
+
+func TestPlainOutputKeepsTheASCIIGlyphs(t *testing.T) {
+	doc := Build(target(t, "http://media.example.com:8096"), sampleResults(), runStart, time.Second)
+
+	plain := render(t, doc, Options{Width: 80})
+	if !strings.Contains(plain, " +  Local listener") || !strings.Contains(plain, " x  NAT and CGNAT") {
+		t.Errorf("a piped report has to stay ASCII:\n%s", plain)
+	}
+
+	marked := render(t, doc, Options{Width: 80, Glyphs: true})
+	if !strings.Contains(marked, "✓  Local listener") || !strings.Contains(marked, "✗  NAT and CGNAT") {
+		t.Errorf("a terminal report has to use the marks:\n%s", marked)
+	}
+	if strings.Contains(marked, " +  Local listener") {
+		t.Errorf("both glyph sets appeared at once:\n%s", marked)
+	}
+}
+
+func TestWriteQuietPrintsOneLine(t *testing.T) {
+	doc := Build(target(t, "http://media.example.com:8096"), sampleResults(), runStart, time.Second)
+
+	var out strings.Builder
+	if err := WriteQuiet(&out, doc, Options{}); err != nil {
+		t.Fatalf("WriteQuiet: %v", err)
+	}
+	got := out.String()
+	if lines := strings.Count(got, "\n"); lines != 1 {
+		t.Fatalf("quiet mode printed %d lines:\n%s", lines, got)
+	}
+	if !strings.HasPrefix(got, "fail  NAT and CGNAT:") {
+		t.Errorf("quiet line = %q", got)
+	}
+	if !strings.Contains(got, "carrier-grade NAT") {
+		t.Errorf("the cause is missing: %q", got)
+	}
+	if strings.Contains(got, "MOST LIKELY CAUSE") || strings.Contains(got, "Local listener") {
+		t.Errorf("the report leaked into quiet mode: %q", got)
+	}
+}
+
+func TestWriteQuietFlattensAndSanitises(t *testing.T) {
+	results := []checks.Result{{ID: "tls", Title: "TLS\033[2J certificate", Status: checks.StatusFail,
+		Summary: "the certificate\nis for\tsomething else"}}
+	doc := Build(target(t, "https://media.example.com"), results, runStart, time.Second)
+
+	var out strings.Builder
+	if err := WriteQuiet(&out, doc, Options{}); err != nil {
+		t.Fatalf("WriteQuiet: %v", err)
+	}
+	got := strings.TrimSuffix(out.String(), "\n")
+	if strings.ContainsAny(got, "\n\t\033") {
+		t.Errorf("quiet mode has to stay one clean line: %q", got)
+	}
+	if !strings.Contains(got, "the certificate is for something else") {
+		t.Errorf("quiet line = %q", got)
+	}
+}
+
+func TestWriteQuietOnACleanRun(t *testing.T) {
+	results := []checks.Result{{ID: "http", Title: "HTTP response", Status: checks.StatusPass, Summary: "answered 200 OK"}}
+	doc := Build(target(t, "https://media.example.com"), results, runStart, time.Second)
+
+	var out strings.Builder
+	if err := WriteQuiet(&out, doc, Options{}); err != nil {
+		t.Fatalf("WriteQuiet: %v", err)
+	}
+	if !strings.HasPrefix(out.String(), "pass  ") {
+		t.Errorf("quiet line = %q", out.String())
+	}
+}
+
+func TestWriteQuietColoursOnlyTheStatus(t *testing.T) {
+	doc := Build(target(t, "http://media.example.com:8096"), sampleResults(), runStart, time.Second)
+
+	var plain, coloured strings.Builder
+	if err := WriteQuiet(&plain, doc, Options{}); err != nil {
+		t.Fatalf("WriteQuiet: %v", err)
+	}
+	if err := WriteQuiet(&coloured, doc, Options{Color: true}); err != nil {
+		t.Fatalf("WriteQuiet: %v", err)
+	}
+	if strings.Contains(plain.String(), "\033[") {
+		t.Errorf("colour leaked into a plain quiet line: %q", plain.String())
+	}
+	if !strings.HasPrefix(coloured.String(), ansiRed+"fail"+ansiReset) {
+		t.Errorf("coloured quiet line = %q", coloured.String())
 	}
 }

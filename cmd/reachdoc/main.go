@@ -42,6 +42,7 @@ type options struct {
 	watch           time.Duration
 	asJSON          bool
 	fixScript       bool
+	quiet           bool
 	verbose         bool
 	continueOnFail  bool
 	external        bool
@@ -52,6 +53,7 @@ type options struct {
 	publicV4        netip.Addr
 	publicV6        netip.Addr
 	color           string
+	noColor         bool
 	proxyRanges     string
 	preset          string
 	presetFile      string
@@ -133,8 +135,19 @@ func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
 		}
 		return doc.ExitCode
 	}
+	// Colour and the marked glyphs are the same question -- is a person
+	// looking at this, or a program -- so they follow one decision.
+	decorate := useColor(opts.color, stdout)
+	if opts.quiet {
+		if err := report.WriteQuiet(stdout, doc, report.Options{Color: decorate}); err != nil {
+			fmt.Fprintf(stderr, "reachdoc: writing the report: %v\n", err)
+			return report.ExitFail
+		}
+		return doc.ExitCode
+	}
 	if err := report.WriteText(stdout, doc, report.Options{
-		Color:   useColor(opts.color, stdout),
+		Color:   decorate,
+		Glyphs:  decorate,
 		Verbose: opts.verbose,
 	}); err != nil {
 		fmt.Fprintf(stderr, "reachdoc: writing the report: %v\n", err)
@@ -159,16 +172,33 @@ TARGET is a host name, a host:port or a URL:
   reachdoc media.example.com:8096
   reachdoc https://media.example.com
   reachdoc --port 22 192.168.1.50
+  reachdoc --preset jellyfin media.example.com   (the service's own port and gotchas)
+
+Learning and remediation:
+  reachdoc --explain path_mtu     what one check means, at length
+  reachdoc --list-presets         the services reachdoc knows
+  reachdoc --fix-script TARGET    the remediation as a script, printed and never run
+  reachdoc --watch 30s TARGET     only the changes, for a problem that comes and goes
 
 Flags:
 `
 
 const epilogue = `
-Exit codes:
+Exit codes, honoured exactly and in every output mode:
   0  nothing reachdoc can check is wrong
-  1  a check failed
-  2  warnings only
+  1  at least one check failed
+  2  warnings only, or the run was interrupted before it finished
   3  reachdoc was invoked wrongly and nothing ran
+
+Output modes, one at a time:
+  (default)     the ordered report and one verdict
+  --quiet       the verdict alone, on one line
+  --json        the whole run as JSON with a stable schema
+  --fix-script  the remediation as a commented shell script, never run
+  --watch       only the transitions, as they happen
+
+Colour and the marked glyphs are on when stdout is a terminal, and off when it
+is a pipe, when NO_COLOR is set, or when --no-color or --color=never is given.
 
 What leaves this machine:
   By default reachdoc asks a public endpoint what your address looks like from
@@ -194,6 +224,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	fs.DurationVar(&opts.timeout, "timeout", 5*time.Second, "`budget` for each individual network operation")
 	fs.DurationVar(&opts.watch, "watch", 0, "re-run the whole chain every `interval` and print only the transitions, for a problem that comes and goes (e.g. --watch 30s)")
 	fs.BoolVar(&opts.asJSON, "json", false, "write the report as JSON with a stable schema")
+	fs.BoolVar(&opts.quiet, "quiet", false, "print only the final verdict, on one line, for scripts and cron")
 	fs.BoolVar(&opts.fixScript, "fix-script", false, "print the remediation as a commented shell script instead of the report; reachdoc never runs it")
 	fs.BoolVar(&opts.verbose, "verbose", false, "show the supporting detail of checks that passed too")
 	fs.BoolVar(&opts.continueOnFail, "continue", false, "run every check instead of stopping at the first failure")
@@ -204,6 +235,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&wanIP, "wan-ip", "", "the WAN `address` from your router's status page; the only way to tell double NAT from carrier-grade NAT")
 	fs.StringVar(&publicIP, "public-ip", "", "your public `address`(es), comma separated, instead of discovering them")
 	fs.StringVar(&opts.color, "color", "auto", "colourise the report: `auto`, always or never")
+	fs.BoolVar(&opts.noColor, "no-color", false, "the same as --color=never; NO_COLOR in the environment does it too")
 	fs.StringVar(&opts.proxyRanges, "proxy-ranges", "", "JSON `file` of extra reverse-proxy or CDN address ranges, consulted before the built-in table")
 	fs.StringVar(&opts.preset, "preset", "", "the `service` being diagnosed: its default port, and the failures peculiar to it")
 	fs.StringVar(&opts.presetFile, "preset-file", "", "JSON `file` of your own service presets, which override the built-in ones by name")
@@ -264,16 +296,17 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	default:
 		return nil, fmt.Errorf("--color must be auto, always or never, got %q", opts.color)
 	}
-	if opts.asJSON && opts.fixScript {
-		return nil, errors.New("--json and --fix-script write different things to the same stream; pick one")
+	if opts.noColor {
+		if colorGiven(fs) && opts.color == "always" {
+			return nil, errors.New("--no-color and --color=always ask for opposite things; pick one")
+		}
+		opts.color = "never"
 	}
-	if opts.watch != 0 {
-		if opts.watch < minWatchInterval {
-			return nil, fmt.Errorf("--watch %s is shorter than the %s minimum: a chain that has not finished cannot be compared with the one before it", opts.watch, minWatchInterval)
-		}
-		if opts.asJSON || opts.fixScript {
-			return nil, errors.New("--watch prints transitions as they happen, which --json and --fix-script cannot; pick one")
-		}
+	if err := oneOutputMode(fs); err != nil {
+		return nil, err
+	}
+	if opts.watch != 0 && opts.watch < minWatchInterval {
+		return nil, fmt.Errorf("--watch %s is shorter than the %s minimum: a chain that has not finished cannot be compared with the one before it", opts.watch, minWatchInterval)
 	}
 	if opts.external && strings.TrimSpace(opts.externalProber) == "" {
 		return nil, errors.New("--external needs --external-prober=URL: reachdoc will not send your address and port to a service it picked for you.\n  " + netprobe.ProbeContract)
@@ -338,6 +371,39 @@ func readProxyTable(path string) (*netprobe.ProxyTable, error) {
 		return nil, fmt.Errorf("--proxy-ranges %s: %w", path, err)
 	}
 	return netprobe.DefaultProxyTable().Merge(table), nil
+}
+
+// colorGiven reports whether --color was named on the command line, as
+// opposed to holding its default.
+func colorGiven(fs *flag.FlagSet) bool {
+	given := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "color" {
+			given = true
+		}
+	})
+	return given
+}
+
+// outputModes are the flags that each replace the human report with something
+// else. They write different things to the same stream, so exactly one of them
+// may be given.
+var outputModes = []string{"json", "fix-script", "quiet", "watch"}
+
+func oneOutputMode(fs *flag.FlagSet) error {
+	var given []string
+	fs.Visit(func(f *flag.Flag) {
+		for _, mode := range outputModes {
+			if f.Name == mode {
+				given = append(given, "--"+mode)
+			}
+		}
+	})
+	if len(given) > 1 {
+		return fmt.Errorf("%s each replace the report with something else and cannot share one stream; pick one",
+			strings.Join(given, " and "))
+	}
+	return nil
 }
 
 // parsePublicIPs reads the comma-separated argument of --public-ip and sorts

@@ -306,9 +306,11 @@ so step 12 can ask what step 9 saw without repeating the query.
 otherwise nothing but interfaces: `Resolver` (twice: the primary and the
 second-opinion one), `Dialer`, `HTTPDoer`, `InterfaceLister`, `ListenerLister`,
 `FirewallInspector`, `GatewayFinder`, `EgressAddrer`, `PublicIPDiscoverer`,
-`TLSProber` and `ExternalProber`. One more, `Commander`, sits a layer below: every
-system implementation that shells out to `lsof`, `nft` or `route` does it through
-that. `cmd/reachdoc` builds one `Env` through a factory that wires the real
+`TLSProber`, `ExternalProber`, `PortMapper` and `PathMTUReader`. Two more sit a layer
+below: `Commander`, through which every system implementation that shells out to `lsof`,
+`nft`, `ip route` or `route` does it, and `PacketExchanger`, which is the only thing in
+the UPnP, NAT-PMP and PCP code that touches a socket — the codecs above it are pure
+functions run against recorded bytes. `cmd/reachdoc` builds one `Env` through a factory that wires the real
 implementations from `internal/netprobe`; every test builds one that wires
 `internal/netprobe/fake`. **No test opens a socket, resolves a name, reads the routing
 table or runs a firewall command** — not by convention but because there is no path
@@ -316,7 +318,9 @@ from a check to the operating system that does not go through that struct.
 
 Where a real protocol is needed, the tests build it rather than mock it away: the DNS
 codec is exercised against hand-built wire bytes including compression pointers, the
-TLS prober completes a real handshake over `net.Pipe`, and the certificate tests issue
+TLS prober completes a real handshake over `net.Pipe`, the NAT-PMP, PCP, SSDP and SOAP
+codecs run against recorded router bytes — a real `FRITZ!Box` SSDP reply, a nested IGD
+device description, the `714 NoSuchEntryInArray` fault — and the certificate tests issue
 certificates at run time against the suite's fixed clock, so no fixture can expire.
 
 ### A DNS client, because the resolver hides the diagnosis
@@ -397,6 +401,7 @@ steps skipped. Pass a URL to be explicit.
 | `--fix-script` | off | print the remediation as a commented shell script instead of the report |
 | `--watch INTERVAL` | off | re-run on an interval and print only the transitions (minimum 5s) |
 | `--explain CHECK` | | print the long form of one check and exit |
+| `--quiet` | off | print only the final verdict, on one line |
 | `--verbose` | off | show the supporting detail of checks that passed too |
 | `--continue` | off | run every check instead of stopping at the first failure |
 | `--external` | off | ask an external prober to connect from outside; needs `--external-prober` |
@@ -410,6 +415,7 @@ steps skipped. Pass a URL to be explicit.
 | `--list-presets` | | print the known presets and exit |
 | `--proxy-ranges FILE` | none | JSON file of extra reverse-proxy or CDN ranges, consulted before the built-in table |
 | `--color MODE` | `auto` | `auto`, `always` or `never`; `NO_COLOR` overrides it |
+| `--no-color` | off | the same as `--color=never` |
 | `--version` | | print the version and exit |
 
 ### Reverse proxy ranges
@@ -435,24 +441,117 @@ also how a reverse proxy of your own gets recognised:
 An unreadable or malformed file is a usage error (exit 3) before any check runs, rather
 than a silently empty table.
 
+### Output modes
+
+Exactly one of these at a time; giving two is a usage error rather than a silent
+precedence rule.
+
+| Mode | What goes to stdout |
+| --- | --- |
+| *(default)* | the ordered report and one verdict |
+| `--quiet` | the verdict alone, on one line: `fail  NAT and CGNAT: This line is behind carrier-grade NAT…` |
+| `--json` | the whole run, with the schema below |
+| `--fix-script` | the remediation as a commented script, never executed |
+| `--watch INTERVAL` | only the transitions, as they happen |
+
+Colour and the marked glyphs (`✓ ! ✗ – ·`) are on when stdout is a terminal. They are
+off — and the report falls back to the ASCII `+ ! x - .` — when stdout is a pipe or a
+file, when `NO_COLOR` is set to anything, or when `--no-color` or `--color=never` is
+given. `--color=always` turns both back on for a pipe; `NO_COLOR` still wins over it.
+
 ### Exit codes
+
+Honoured exactly, and identical in every output mode. They are an interface; a test
+asserts that each mode returns the same code for the same run.
 
 | Code | Meaning |
 | --- | --- |
 | `0` | nothing reachdoc can check is wrong |
-| `1` | a check failed |
-| `2` | warnings only |
+| `1` | at least one check failed |
+| `2` | warnings only, or the run was interrupted before it finished |
 | `3` | reachdoc was invoked wrongly and nothing ran |
+
+An interrupted run never exits `0`: it proves nothing about the steps it did not reach.
 
 ### JSON
 
 `--json` writes one document whose shape is fixed by `schema_version`. Fields are
-added, never removed or repurposed, without incrementing it. Every result carries `id`,
-`title`, `status`, `summary` and `duration_ms`. A check that actually ran also carries a
-per-check `facts` object, which is the part worth scripting against; `detail`, `fix`,
-`error` and `blocked_by` appear only when they have content, so a skipped or blocked
-result has no `facts` and `.results[] | .facts.x` is `null` for it. `summary` and
-`detail` are prose and may be reworded between releases.
+added, never removed or repurposed, without incrementing it — so a consumer that reads a
+field today keeps reading it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `tool` | string | always `"reachdoc"` |
+| `version` | string | the release that produced the document |
+| `schema_version` | number | `1`; incremented only if a field is removed or changes meaning |
+| `started_at` | string | RFC 3339, UTC |
+| `duration_ms` | number | how long the whole run took |
+| `target` | object | what was diagnosed |
+| `results` | array | one entry per check, in chain order |
+| `verdict` | object | the single answer |
+| `summary` | object | the counts |
+| `exit_code` | number | the same code the process returned |
+
+`target`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `raw` | string | exactly what was typed |
+| `scheme` | string | `http`, `https` or `tcp` |
+| `host` | string | a hostname or an IP literal, unbracketed |
+| `port` | number | the TCP port |
+| `path` | string | the request path used by the HTTP step |
+
+`results[]`:
+
+| Field | Type | Present |
+| --- | --- | --- |
+| `id` | string | always — the stable machine name, and the argument to `--explain` |
+| `title` | string | always |
+| `status` | string | always — `pass`, `warn`, `fail`, `skip` or `blocked` |
+| `summary` | string | always — prose, and may be reworded between releases |
+| `duration_ms` | number | always |
+| `facts` | object | when the check ran; the part worth scripting against |
+| `detail` | array of string | when there is supporting detail |
+| `fix` | array of string | when there is remediation |
+| `error` | string | when an underlying error was reported |
+| `blocked_by` | string | when `status` is `blocked`: the id that stopped the chain, or `interrupted` |
+
+`verdict`: `status`, `cause`, and `check_id`, `title` and `fix` when a check is named.
+`summary`: `total`, `pass`, `warn`, `fail`, `skip`, `blocked`.
+
+Because `facts`, `detail`, `fix`, `error` and `blocked_by` are omitted when empty, a
+skipped or blocked result has no `facts` at all and `.results[] | .facts.x` is `null`
+for it. Script against `.status` first.
+
+#### `facts`, per check
+
+Keys are per check and are part of the schema on the same terms as everything else:
+added, never removed or repurposed.
+
+| `id` | Keys |
+| --- | --- |
+| `service` | `preset`, `ports`, `scheme`, `tls_expected` |
+| `local_listener` | `port`, `bind_scope` (`none`/`loopback`/`wildcard`/`specific`/`unknown`), `listeners`, `listening_socket_count`, `source`, `loopback_probe` |
+| `local_firewall` | `tools`, `port_allowed` (tool → `yes`/`no`/`unknown`) |
+| `host_interfaces` | `addresses`, `global_ipv6`, `link_local_addresses`, `interface_count` |
+| `ipv6_firewall` | `tools`, `port_allowed`, `ipv4_verdict`, `ipv6_verdict` |
+| `lan_reachability` | `port`, `attempts` (address → `connected`/`refused`/`timeout`/`unreachable`) |
+| `default_gateway` | `gateways` |
+| `path_mtu` | `interface`, `interface_mtu`, `route_mtu`, `mtu`, `mss`, `mss_ipv6` |
+| `nat` | `ipv4` and `ipv6`, each with `situation` (`direct`/`single-nat`/`double-nat`/`cgnat`/`unknown`), `egress`, `wan`, `public` and their `_class` |
+| `port_mapping` | `services`, then one object per service (`upnp`, `nat-pmp`, `pcp`) with `available`, `refused`, `external_ip`, `mapping`, `table_readable`, `error` |
+| `public_ip` | `ipv4`, `ipv4_source`, `ipv6`, `ipv6_source` |
+| `external_port` | `host`, `port`, `endpoint`, `open` |
+| `hairpin_nat` | `public_ipv4`, `port`, `outcome` |
+| `dns` | `host`, `resolver`, `a`, `aaaa`, `ttl`, `cname_chain`, `matches_public_ipv4`, `matches_public_ipv6`, `proxied_by`, `compare_resolver`, `compare_a` |
+| `proxied_dns` | `proxied_ipv4`, `proxied_ipv6`, `provider` |
+| `tls` | `server_name`, `version`, `cipher_suite`, `alpn`, `subject`, `issuer`, `not_before`, `not_after`, `san`, `chain_length`, `days_until_expiry`, `handshake_error` |
+| `http` | `status`, `final_url`, `redirect_count`, `chain`, `loop` |
+| `dual_stack` | `aaaa_records`, `host_ipv6`, `ipv6_default_route`, `public_ipv6` |
+
+`summary` and `detail` are prose and may be reworded between releases. `id`, `status`
+and the `facts` keys are not.
 
 ```console
 $ reachdoc --json ... | jq -r '.results[] | "\(.status)\t\(.id)"'
@@ -522,9 +621,9 @@ $ reachdoc --json ... | jq '.results[8].facts'
 `status` is one of `pass`, `warn`, `fail`, `skip`, `blocked`. A blocked result also
 carries `blocked_by` with the id of the check that stopped the chain.
 
-## 7.1 Three ways to use the diagnosis
+### Three ways to use the diagnosis
 
-### `--fix-script`
+#### `--fix-script`
 
 The report already contains the exact `ufw`, `firewall-cmd`, `nft`, `pfctl` and `netsh`
 invocations for the firewall this host actually runs. `--fix-script` collects them into a
@@ -580,7 +679,7 @@ a command commented out; being wrong the other way round runs a sentence. A gene
 script is checked with `sh -n` in the test suite, because the point of a script rather
 than a list is that it can be run once it has been read.
 
-### `--watch INTERVAL`
+#### `--watch INTERVAL`
 
 A single run cannot diagnose an intermittent problem. A link that flaps, a DHCP lease
 that moves at four in the morning, a firewall rule some other tool rewrites, an ISP that
@@ -606,7 +705,7 @@ failed, that failure is already on the line above, and sixteen `pass -> blocked`
 would bury it. The minimum interval is 5 seconds, because comparing a run against one
 that has not finished reports the interval rather than the network.
 
-### `--explain CHECK`
+#### `--explain CHECK`
 
 The report has room for one sentence and a numbered fix. `--explain` is the rest: what
 the step establishes, why the failure it looks for is hard to see from the inside, and
@@ -756,16 +855,25 @@ Statement coverage, from `go test -cover ./...`:
 
 | Package | Statement coverage |
 | --- | ---: |
-| `cmd/reachdoc` | 87.3 % |
-| `internal/checks` | 93.7 % |
-| `internal/netprobe` | 81.5 % |
-| `internal/report` | 96.4 % |
+| `cmd/reachdoc` | 90.2 % |
+| `internal/checks` | 93.8 % |
+| `internal/netprobe` | 81.3 % |
+| `internal/report` | 96.9 % |
 
-6,950 lines of Go and 5,602 lines of tests: 245 test functions, 449 cases with
-subtests, table-driven throughout. The suite covers, by name, the loopback bind, CGNAT
-in both families, double NAT, a stale DNS record, a split-horizon answer, an expired
+11,712 lines of Go and 9,832 lines of tests: 453 test functions and 341 subtests,
+table-driven throughout. The suite covers, by name, the loopback bind, CGNAT in both
+families, double NAT, a stale DNS record, a split-horizon answer, an expired
 certificate, a wrong-SAN certificate, a redirect loop, AAAA without a route, and the
-short-circuit behaviour when an early check fails.
+short-circuit behaviour when an early check fails — and, since the expansion, a UPnP
+mapping pointing at the wrong machine, a PPPoE 1492 link, a name resolving into
+Cloudflare's ranges, an open IPv4 policy beside a closed IPv6 one, a router that will
+not hairpin, and every service preset's own gotchas.
+
+Three of those tests exist to stop a whole class of mistake rather than a single bug:
+one inspects every datagram and SOAPAction the port mapper sends and fails if any of
+them would change the router; one parses the generated `--fix-script` with `sh -n`; and
+one asserts that every check in the chain has an `--explain` entry, so the chain cannot
+grow a step nobody can be taught.
 
 Contributions are welcome — [CONTRIBUTING.md](CONTRIBUTING.md) has the commit
 conventions and what a pull request is expected to carry. Vulnerabilities go to

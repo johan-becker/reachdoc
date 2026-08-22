@@ -8,14 +8,25 @@ import (
 	"github.com/johan-becker/reachdoc/internal/checks"
 )
 
-// Glyphs for each outcome. They are deliberately one column wide so that the
-// summary column lines up whatever the terminal does with wide characters.
+// Glyphs for each outcome, in two sets.
+//
+// Both are one column wide, so the summary column lines up whatever the
+// terminal does with wide characters. The ASCII set is the one that goes into
+// a pipe, a log file or a CI transcript, where a mark nothing can render is
+// worse than a plus sign; the marked set is used only where colour is, which
+// is to say on a terminal that asked for it.
 const (
 	glyphPass    = "+"
 	glyphWarn    = "!"
 	glyphFail    = "x"
 	glyphSkip    = "-"
 	glyphBlocked = "."
+
+	markPass    = "\u2713" // check mark
+	markWarn    = "!"
+	markFail    = "\u2717" // ballot x
+	markSkip    = "\u2013" // en dash
+	markBlocked = "\u00b7" // middle dot
 )
 
 // ANSI colours, used only when the output is going to a terminal.
@@ -32,6 +43,11 @@ const (
 type Options struct {
 	// Color turns ANSI colouring on.
 	Color bool
+	// Glyphs turns the marked glyph set on. It follows the same decision as
+	// Color -- a terminal that is not being piped anywhere, with NO_COLOR
+	// unset -- because the two are the same question: is a person looking at
+	// this, or a program.
+	Glyphs bool
 	// Verbose prints the supporting detail of passing checks too. Failing and
 	// warning checks always show their detail.
 	Verbose bool
@@ -52,7 +68,7 @@ func WriteText(w io.Writer, doc Document, opts Options) error {
 		width = defaultWidth
 	}
 	b := &strings.Builder{}
-	p := printer{b: b, color: opts.Color, width: width}
+	p := printer{b: b, color: opts.Color, glyphs: opts.Glyphs, width: width}
 
 	p.line(p.paint(ansiBold, "reachdoc "+clean(doc.Version)) + p.paint(ansiGrey, "  https://github.com/johan-becker/reachdoc"))
 	p.line("Diagnosing " + p.paint(ansiBold, clean(doc.Target.String())))
@@ -72,9 +88,10 @@ func WriteText(w io.Writer, doc Document, opts Options) error {
 }
 
 type printer struct {
-	b     *strings.Builder
-	color bool
-	width int
+	b      *strings.Builder
+	color  bool
+	glyphs bool
+	width  int
 }
 
 func (p *printer) line(s string) {
@@ -92,7 +109,7 @@ func (p *printer) paint(code, s string) string {
 // result prints one check: a glyph, the title in a fixed column, the summary,
 // then its supporting detail and its remediation.
 func (p *printer) result(res checks.Result, verbose bool) {
-	glyph, color := glyphFor(res.Status)
+	glyph, color := glyphFor(res.Status, p.glyphs)
 	title := clean(res.Title)
 	if title == "" {
 		title = clean(res.ID)
@@ -156,7 +173,7 @@ func (p *printer) verdict(v Verdict) {
 	rule := strings.Repeat("-", p.width)
 	p.line(p.paint(ansiGrey, rule))
 
-	_, color := glyphFor(v.Status)
+	_, color := glyphFor(v.Status, p.glyphs)
 	heading := "MOST LIKELY CAUSE"
 	if v.Status == checks.StatusPass {
 		heading = "NOTHING BROKEN HERE"
@@ -175,19 +192,47 @@ func (p *printer) verdict(v Verdict) {
 	}
 }
 
-func glyphFor(status checks.Status) (glyph, color string) {
+func glyphFor(status checks.Status, marked bool) (glyph, color string) {
 	switch status {
 	case checks.StatusPass:
-		return glyphPass, ansiGreen
+		return pick(glyphPass, markPass, marked), ansiGreen
 	case checks.StatusWarn:
-		return glyphWarn, ansiYellow
+		return pick(glyphWarn, markWarn, marked), ansiYellow
 	case checks.StatusFail:
-		return glyphFail, ansiRed
+		return pick(glyphFail, markFail, marked), ansiRed
 	case checks.StatusSkip:
-		return glyphSkip, ansiGrey
+		return pick(glyphSkip, markSkip, marked), ansiGrey
 	default:
-		return glyphBlocked, ansiGrey
+		return pick(glyphBlocked, markBlocked, marked), ansiGrey
 	}
+}
+
+func pick(ascii, marked string, useMarked bool) string {
+	if useMarked {
+		return marked
+	}
+	return ascii
+}
+
+// WriteQuiet writes the verdict and nothing else, on one line, for a script or
+// a cron job that only wants to know whether to wake somebody.
+//
+// The line is not wrapped: it is meant to be read by grep, by a log collector
+// or by whoever opens the mail cron sent, all of which are worse off for a
+// line break in the middle of a sentence. The exit code carries the same
+// answer for anything that would rather not parse text at all.
+func WriteQuiet(w io.Writer, doc Document, opts Options) error {
+	_, color := glyphFor(doc.Verdict.Status, false)
+	p := printer{b: &strings.Builder{}, color: opts.Color, width: defaultWidth}
+
+	line := p.paint(color, string(doc.Verdict.Status))
+	if doc.Verdict.Title != "" {
+		line += "  " + p.paint(ansiBold, clean(doc.Verdict.Title)) + ":"
+	}
+	line += "  " + strings.Join(strings.Fields(clean(doc.Verdict.Cause)), " ")
+
+	_, err := io.WriteString(w, line+"\n")
+	return err
 }
 
 func summaryLine(s Summary, exitCode int) string {
