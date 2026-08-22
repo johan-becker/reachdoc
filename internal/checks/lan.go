@@ -49,7 +49,7 @@ func runLANReachability(ctx context.Context, env *Env) Result {
 	detail := make([]string, 0, len(attempts)+1)
 	facts := map[string]string{}
 	for _, at := range attempts {
-		detail = append(detail, fmt.Sprintf("%s:%d - %s", at.addr, port, at.outcome.Describe()))
+		detail = append(detail, fmt.Sprintf("%s - %s", addrPort(at.addr, port), at.outcome.Describe()))
 		facts[at.addr.String()] = string(at.outcome)
 	}
 
@@ -64,7 +64,7 @@ func runLANReachability(ctx context.Context, env *Env) Result {
 			"This connection came from the host itself. A host firewall that filters by source interface can still block other machines, so this is good news rather than proof.")
 	case len(refused) > 0:
 		res.Status = StatusFail
-		res.Summary = fmt.Sprintf("The host refused the connection on %s:%d, so nothing is listening on that interface.", refused[0], port)
+		res.Summary = fmt.Sprintf("The host refused the connection on %s, so nothing is listening on that interface.", addrPort(refused[0], port))
 		res.Detail = append(res.Detail,
 			"A refusal means the packet arrived and the kernel answered with RST: there is no firewall dropping it, there is simply no socket bound to that address.")
 		res.Fix = []string{
@@ -73,7 +73,7 @@ func runLANReachability(ctx context.Context, env *Env) Result {
 		}
 	default:
 		res.Status = StatusFail
-		res.Summary = fmt.Sprintf("Connections to this host's own LAN address %s:%d are being dropped.", timedOut[0], port)
+		res.Summary = fmt.Sprintf("Connections to this host's own LAN address %s are being dropped.", addrPort(timedOut[0], port))
 		res.Detail = append(res.Detail,
 			"The packets are not being refused, they disappear. That is what a firewall DROP rule looks like, as opposed to a closed port, which answers with RST.")
 		res.Fix = []string{

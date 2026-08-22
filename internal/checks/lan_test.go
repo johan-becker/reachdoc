@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -86,4 +87,21 @@ func TestLANReachabilityWarnsWithoutDialer(t *testing.T) {
 	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("192.168.1.50")}
 
 	wantStatus(t, runLANReachability(context.Background(), env), StatusWarn)
+}
+
+func TestLANReachabilityBracketsIPv6Addresses(t *testing.T) {
+	env := lanEnv(t, map[string]netprobe.DialOutcome{
+		"[fd7a:115c:a1e0::1701:4a5]:8096": netprobe.OutcomeTimeout,
+	})
+	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("fd7a:115c:a1e0::1701:4a5")}
+
+	got := runLANReachability(context.Background(), env)
+
+	wantStatus(t, got, StatusFail)
+	// An unbracketed fd7a:...:8096 reads as an address, not as an address and
+	// a port, which is exactly the kind of detail that wastes an hour.
+	wantMentions(t, got, "[fd7a:115c:a1e0::1701:4a5]:8096")
+	if strings.Contains(got.Summary, "4a5:8096") {
+		t.Errorf("summary = %q, want the address bracketed", got.Summary)
+	}
 }
