@@ -36,10 +36,14 @@ func WriteFixScript(w io.Writer, doc Document, opts ScriptOptions) error {
 	b := &strings.Builder{}
 
 	b.WriteString(sh.shebang)
-	fmt.Fprintf(b, "%s reachdoc %s -- remediation for %s\n", sh.comment, clean(doc.Version), clean(doc.Target.String()))
-	fmt.Fprintf(b, "%s Generated from the run started at %s.\n", sh.comment, clean(doc.StartedAt))
+	// Every header line goes through writeComment rather than Fprintf: the
+	// target and the invocation are both attacker-shaped strings, clean()
+	// deliberately lets a newline through, and a "%s" that meets one turns the
+	// rest of an argv into a live line in a file the user has been told to run.
+	writeComment(b, sh.comment, fmt.Sprintf("reachdoc %s -- remediation for %s", doc.Version, doc.Target.String()))
+	writeComment(b, sh.comment, "Generated from the run started at "+doc.StartedAt+".")
 	if opts.Command != "" {
-		fmt.Fprintf(b, "%s Produced by: %s\n", sh.comment, clean(opts.Command))
+		writeComment(b, sh.comment, "Produced by: "+opts.Command)
 	}
 	for _, line := range scriptPreamble {
 		writeComment(b, sh.comment, line)
@@ -47,8 +51,12 @@ func WriteFixScript(w io.Writer, doc Document, opts ScriptOptions) error {
 	b.WriteString("\n")
 	b.WriteString(sh.strictMode)
 	b.WriteString("\n")
-	fmt.Fprintf(b, sh.assign, "PORT", fmt.Sprint(doc.Target.Port))
-	fmt.Fprintf(b, sh.assign, "HOST", doc.Target.Host)
+	// What the run was about, recorded at the top so that a script found on
+	// disk months later says so. The emitted commands spell their port out
+	// rather than interpolating these, because a line that is copied out of
+	// the script on its own still has to work.
+	fmt.Fprintf(b, sh.assign, "PORT", sh.quote(fmt.Sprint(doc.Target.Port)))
+	fmt.Fprintf(b, sh.assign, sh.hostVar, sh.quote(clean(doc.Target.Host)))
 	b.WriteString("\n")
 
 	actionable := 0
@@ -113,9 +121,18 @@ type scriptWriter struct {
 	shebang    string
 	comment    string
 	strictMode string
-	assign     string
-	rule       string
-	isCommand  func(line string) bool
+	// assign is the assignment form, taking a variable name and an
+	// already-quoted value.
+	assign string
+	// hostVar is what the target's host is called. PowerShell's $Host is a
+	// read-only automatic variable: assigning it raises a terminating error
+	// under $ErrorActionPreference = 'Stop', which killed the script on its
+	// third line, before a single remediation command.
+	hostVar string
+	// quote renders a value as a literal this shell cannot be talked out of.
+	quote     func(string) string
+	rule      string
+	isCommand func(line string) bool
 }
 
 func newScriptWriter(goos string) scriptWriter {
@@ -124,7 +141,9 @@ func newScriptWriter(goos string) scriptWriter {
 			shebang:    "",
 			comment:    "#",
 			strictMode: "$ErrorActionPreference = 'Stop'\n",
-			assign:     "$%s = '%s'\n",
+			assign:     "$%s = %s\n",
+			hostVar:    "REACHDOC_HOST",
+			quote:      quotePowerShell,
 			rule:       strings.Repeat("=", 74),
 			isCommand:  func(line string) bool { return isKnownCommand(line, powershellCommands, true) },
 		}
@@ -133,10 +152,30 @@ func newScriptWriter(goos string) scriptWriter {
 		shebang:    "#!/bin/sh\n",
 		comment:    "#",
 		strictMode: "set -eu\n",
-		assign:     "%s='%s'\n",
+		assign:     "%s=%s\n",
+		hostVar:    "HOST",
+		quote:      quotePOSIX,
 		rule:       strings.Repeat("=", 74),
 		isCommand:  func(line string) bool { return isKnownCommand(line, shellCommands, false) },
 	}
+}
+
+// quotePOSIX renders a value as a single-quoted POSIX literal.
+//
+// A single quote cannot appear inside single quotes at all, so it is closed,
+// escaped and reopened, the standard POSIX dance. Wrapping a value in literal
+// quotes and hoping is how `reachdoc --fix-script "ex'ample.com"` produced a
+// script that was broken from its first line, and how a host of x';id;' turned
+// a file the README tells you to read and run into one that runs id.
+func quotePOSIX(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
+// quotePowerShell renders a value as a single-quoted PowerShell literal, where
+// a single quote is escaped by doubling it. Nothing expands inside single
+// quotes there, so that is the whole of it.
+func quotePowerShell(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
 }
 
 func writeSection(b *strings.Builder, sh scriptWriter, n int, res checks.Result) {
