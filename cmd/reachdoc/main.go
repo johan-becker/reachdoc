@@ -50,9 +50,11 @@ type options struct {
 	publicV4        netip.Addr
 	publicV6        netip.Addr
 	color           string
+	proxyRanges     string
 	showVersion     bool
 
 	parsedTarget checks.Target
+	proxyTable   *netprobe.ProxyTable
 }
 
 func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
@@ -155,6 +157,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&wanIP, "wan-ip", "", "the WAN `address` from your router's status page; the only way to tell double NAT from carrier-grade NAT")
 	fs.StringVar(&publicIP, "public-ip", "", "your public `address`(es), comma separated, instead of discovering them")
 	fs.StringVar(&opts.color, "color", "auto", "colourise the report: `auto`, always or never")
+	fs.StringVar(&opts.proxyRanges, "proxy-ranges", "", "JSON `file` of extra reverse-proxy or CDN address ranges, consulted before the built-in table")
 	fs.BoolVar(&opts.showVersion, "version", false, "print the version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -203,7 +206,30 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 			return nil, err
 		}
 	}
+	if opts.proxyRanges != "" {
+		// Read here rather than during wiring: a table that cannot be read is
+		// a mistake in the invocation, and the exit code says so before any
+		// check has run.
+		if opts.proxyTable, err = readProxyTable(opts.proxyRanges); err != nil {
+			return nil, err
+		}
+	}
 	return opts, nil
+}
+
+// readProxyTable loads a user's own reverse-proxy ranges and puts them in
+// front of the built-in table, so that an entry of theirs wins.
+func readProxyTable(path string) (*netprobe.ProxyTable, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("--proxy-ranges: %w", err)
+	}
+	defer f.Close()
+	table, err := netprobe.LoadProxyTable(f)
+	if err != nil {
+		return nil, fmt.Errorf("--proxy-ranges %s: %w", path, err)
+	}
+	return netprobe.DefaultProxyTable().Merge(table), nil
 }
 
 // parsePublicIPs reads the comma-separated argument of --public-ip and sorts
@@ -247,6 +273,7 @@ func newSystemEnv(opts *options) (*checks.Env, error) {
 		WANHint:        opts.wanIP,
 		GOOS:           runtime.GOOS,
 		Now:            time.Now,
+		ProxyRanges:    opts.proxyTable,
 		Dialer:         dialer,
 		HTTP:           httpClient,
 		Interfaces:     netprobe.SystemInterfaces{},

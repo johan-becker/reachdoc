@@ -16,6 +16,7 @@ func TestChainOrderIsStable(t *testing.T) {
 		"external_port",
 		"hairpin_nat",
 		"dns",
+		"proxied_dns",
 		"tls",
 		"http",
 		"dual_stack",

@@ -100,6 +100,16 @@ func compareWithPublic(res Result, env *Env, host string, a, aaaa []netprobe.IPR
 	if expected4.IsValid() && len(a) > 0 {
 		res.Facts["matches_public_ipv4"] = containsAddr(a, expected4)
 		if !containsAddr(a, expected4) {
+			if provider, proxied := proxiedBy(env.proxyTable(), a); proxied {
+				// A proxied name is *supposed* to point away from this line.
+				// Calling that a stale record would send somebody to change a
+				// record that is exactly right.
+				res.Facts["proxied_by"] = provider.Name
+				return res.withStatus(StatusPass, fmt.Sprintf("%s resolves into %s's address ranges rather than to this line's own address, which is what a proxied record looks like.", host, provider.Name)).
+					withDetail(
+						"That is not a stale record: the proxy answers on its own addresses and opens its own connection to your origin. The reverse-proxy step below explains what it means for the rest of this report.",
+						ttlDetail(ttl)), true
+			}
 			if privateOnly(a) {
 				return res.withStatus(StatusWarn, fmt.Sprintf("%s resolves to the private address %s rather than to this line's public address %s.", host, a[0].Addr, expected4)).
 					withDetail(

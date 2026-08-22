@@ -157,6 +157,9 @@ type Env struct {
 	// TLSRoots is the trust store used to verify certificate chains. nil means
 	// the host's system roots.
 	TLSRoots *x509.CertPool
+	// ProxyRanges places an address inside a known reverse proxy or CDN. nil
+	// means the built-in table.
+	ProxyRanges *netprobe.ProxyTable
 
 	Resolver        netprobe.Resolver
 	CompareResolver netprobe.Resolver
@@ -182,6 +185,15 @@ func (e *Env) now() time.Time {
 		return e.Now()
 	}
 	return time.Now()
+}
+
+// proxyTable is the range table in use, defaulting to the built-in one so
+// that a caller who does not care never has to wire it.
+func (e *Env) proxyTable() *netprobe.ProxyTable {
+	if e.ProxyRanges == nil {
+		e.ProxyRanges = netprobe.DefaultProxyTable()
+	}
+	return e.ProxyRanges
 }
 
 func (e *Env) timeout() time.Duration {
@@ -215,6 +227,10 @@ type State struct {
 	// Filled in by the DNS check.
 	DNSA    []netprobe.IPRecord
 	DNSAAAA []netprobe.IPRecord
+
+	// Filled in by the reverse-proxy check: the provider the published name
+	// resolves into, or "" when it resolves to this line's own addresses.
+	Proxy string
 
 	// Filled in by the NAT check.
 	EgressV4 netip.Addr

@@ -21,8 +21,9 @@ func Chain() []Check {
 		ExternalReachability(), // 10. can the outside actually connect (opt-in)
 		HairpinNAT(),           // 11. does the LAN reach the line's own public address
 		DNS(),                  // 12. does the name point at that address
-		TLSCertificate(),       // 13. will a client accept the certificate
-		HTTP(),                 // 14. what does the service finally answer
-		DualStack(),            // 15. does IPv6 agree with what DNS promises
+		ProxiedName(),          // 13. or does it point into a CDN, changing what follows
+		TLSCertificate(),       // 14. will a client accept the certificate
+		HTTP(),                 // 15. what does the service finally answer
+		DualStack(),            // 16. does IPv6 agree with what DNS promises
 	}
 }
