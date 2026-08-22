@@ -374,6 +374,7 @@ func TestNewSystemEnvWiresEveryInterface(t *testing.T) {
 		"HTTP":            env.HTTP,
 		"Interfaces":      env.Interfaces,
 		"Listeners":       env.Listeners,
+		"PortMapper":      env.PortMapper,
 		"Firewall":        env.Firewall,
 		"Gateways":        env.Gateways,
 		"Egress":          env.Egress,
