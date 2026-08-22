@@ -185,6 +185,18 @@ func (e *Env) timeout() time.Duration {
 // check writes what it learned and later checks read it. Feature areas add
 // their own fields to it.
 type State struct {
+	// Filled in by the local listener check.
+	Listeners   []netprobe.Listener
+	Bind        BindScope
+	ListenAddrs []netip.Addr
+
+	// Filled in by the host interface check.
+	LANAddrs []netip.Addr // this host's non-loopback addresses, LAN ones first
+	GlobalV6 []netip.Addr // this host's globally routable IPv6 addresses
+
+	// Filled in by the default gateway check.
+	Gateways []netprobe.Gateway
+
 	// Filled in by the public IP check, and memoised because the NAT check
 	// needs the answer before the public IP check reports it.
 	publicOnce bool

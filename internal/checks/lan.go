@@ -1,0 +1,85 @@
+package checks
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+
+	"github.com/johan-becker/reachdoc/internal/netprobe"
+)
+
+// LANReachability connects to the service on the host's own LAN address. It is
+// the first step that sends a packet through the network stack rather than
+// reading configuration, so it is where a local firewall shows up.
+func LANReachability() Check {
+	return New("lan_reachability", "LAN reachability", runLANReachability)
+}
+
+func runLANReachability(ctx context.Context, env *Env) Result {
+	port := env.Target.Port
+	addrs := env.State.LANAddrs
+	if len(addrs) == 0 {
+		return skip("This host has no LAN address to connect to.")
+	}
+	if env.Dialer == nil {
+		return warn("No dialer was configured, so LAN reachability could not be tested.")
+	}
+
+	type attempt struct {
+		addr    netip.Addr
+		outcome netprobe.DialOutcome
+	}
+	var attempts []attempt
+	var connected []netip.Addr
+	var refused, timedOut []netip.Addr
+
+	for _, a := range addrs {
+		outcome, _, _ := probeAddr(ctx, env, a, port)
+		attempts = append(attempts, attempt{a, outcome})
+		switch outcome {
+		case netprobe.OutcomeConnected:
+			connected = append(connected, a)
+		case netprobe.OutcomeRefused:
+			refused = append(refused, a)
+		default:
+			timedOut = append(timedOut, a)
+		}
+	}
+
+	detail := make([]string, 0, len(attempts)+1)
+	facts := map[string]string{}
+	for _, at := range attempts {
+		detail = append(detail, fmt.Sprintf("%s:%d - %s", at.addr, port, at.outcome.Describe()))
+		facts[at.addr.String()] = string(at.outcome)
+	}
+
+	res := Result{Facts: map[string]any{"port": port, "attempts": facts}}
+	res.Detail = detail
+
+	switch {
+	case len(connected) > 0:
+		res.Status = StatusPass
+		res.Summary = fmt.Sprintf("The service accepts connections on this host's own LAN address (%s).", joinAddrs(connected))
+		res.Detail = append(res.Detail,
+			"This connection came from the host itself. A host firewall that filters by source interface can still block other machines, so this is good news rather than proof.")
+	case len(refused) > 0:
+		res.Status = StatusFail
+		res.Summary = fmt.Sprintf("The host refused the connection on %s:%d, so nothing is listening on that interface.", refused[0], port)
+		res.Detail = append(res.Detail,
+			"A refusal means the packet arrived and the kernel answered with RST: there is no firewall dropping it, there is simply no socket bound to that address.")
+		res.Fix = []string{
+			"Bind the service to 0.0.0.0 (all IPv4 interfaces) or :: rather than to a single address, then restart it.",
+			fmt.Sprintf("If it is deliberately bound elsewhere, point reachdoc at the address it is bound to instead of %s.", refused[0]),
+		}
+	default:
+		res.Status = StatusFail
+		res.Summary = fmt.Sprintf("Connections to this host's own LAN address %s:%d are being dropped.", timedOut[0], port)
+		res.Detail = append(res.Detail,
+			"The packets are not being refused, they disappear. That is what a firewall DROP rule looks like, as opposed to a closed port, which answers with RST.")
+		res.Fix = []string{
+			"Check the local firewall result above and add an allow rule for this port.",
+			"If the service runs in a container or a VM, check the container's own network namespace as well: a published port with nothing listening inside the container behaves exactly like this.",
+		}
+	}
+	return res
+}
