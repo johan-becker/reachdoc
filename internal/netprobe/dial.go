@@ -21,7 +21,12 @@ const (
 	OutcomeRefused     DialOutcome = "refused"
 	OutcomeTimeout     DialOutcome = "timeout"
 	OutcomeUnreachable DialOutcome = "unreachable"
-	OutcomeError       DialOutcome = "error"
+	// OutcomeCancelled means the attempt was abandoned before it finished,
+	// which says nothing about the destination. It is kept apart from a
+	// timeout because a cancelled dial otherwise looks exactly like a dropped
+	// packet, and a dropped packet is diagnosed as a firewall.
+	OutcomeCancelled DialOutcome = "cancelled"
+	OutcomeError     DialOutcome = "error"
 )
 
 // Describe explains an outcome in the words a report uses.
@@ -35,6 +40,8 @@ func (o DialOutcome) Describe() string {
 		return "timed out (packets are being dropped, not rejected)"
 	case OutcomeUnreachable:
 		return "no route to the host"
+	case OutcomeCancelled:
+		return "the attempt was cancelled before it finished"
 	default:
 		return "the connection attempt failed"
 	}
@@ -58,6 +65,13 @@ func ClassifyDialError(err error) DialOutcome {
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return OutcomeTimeout
+	}
+	// A cancelled dial -- Ctrl-C, or a parent giving up -- carries no
+	// information about the destination. net wraps it as an *OpError whose
+	// inner error has no Timeout method, so without this it would fall all the
+	// way through to OutcomeError and be reported as a dropped packet.
+	if errors.Is(err, context.Canceled) {
+		return OutcomeCancelled
 	}
 	var nerr net.Error
 	if errors.As(err, &nerr) && nerr.Timeout() {

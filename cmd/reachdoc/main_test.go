@@ -445,3 +445,70 @@ func TestUseColor(t *testing.T) {
 		t.Error("NO_COLOR must win over --color=always")
 	}
 }
+
+// --public-ip is documented as "instead of discovering them", and SECURITY.md
+// lists it as the switch that turns public-address discovery off. Falling back
+// to the echo endpoints for the family the user did not supply contacts a
+// third party they asked reachdoc not to contact, and prints an address they
+// deliberately kept out of the report.
+func TestPublicIPFlagTurnsDiscoveryOff(t *testing.T) {
+	for _, arg := range []string{"--public-ip=203.0.113.10", "--public-ip=2001:db8::1", "--public-ip=203.0.113.10,2001:db8::1"} {
+		var errOut strings.Builder
+		opts, err := parseArgs([]string{arg, "https://media.example.com"}, &errOut)
+		if err != nil {
+			t.Fatalf("parseArgs(%s): %v", arg, err)
+		}
+		got := publicIPFor(opts)
+		if _, ok := got.(netprobe.StaticPublicIP); !ok {
+			t.Errorf("%s: discoverer = %T, want a static one with no fallback to the echo endpoints", arg, got)
+		}
+	}
+
+	var errOut strings.Builder
+	opts, err := parseArgs([]string{"https://media.example.com"}, &errOut)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if _, ok := publicIPFor(opts).(*netprobe.HTTPPublicIP); !ok {
+		t.Error("without --public-ip the addresses must still be discovered")
+	}
+}
+
+// A proxy would measure the proxy's path rather than the service's, report the
+// proxy's block page as the service's answer, and disclose the target URL to a
+// third party the README does not name.
+func TestProbeClientsIgnoreProxyEnvironment(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+	t.Setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+
+	req, err := http.NewRequest(http.MethodGet, "https://media.example.com/", nil)
+	if err != nil {
+		t.Fatalf("building a request: %v", err)
+	}
+	for name, client := range map[string]*http.Client{
+		"http check":      newHTTPClient(time.Second),
+		"external prober": externalProberClient(t),
+	} {
+		transport, ok := client.Transport.(*http.Transport)
+		if !ok {
+			t.Errorf("%s: transport = %T, want an explicit one rather than http.DefaultTransport", name, client.Transport)
+			continue
+		}
+		if transport.Proxy != nil {
+			proxy, err := transport.Proxy(req)
+			if err == nil && proxy != nil {
+				t.Errorf("%s: request would go to the proxy %s", name, proxy)
+			}
+		}
+	}
+}
+
+func externalProberClient(t *testing.T) *http.Client {
+	t.Helper()
+	prober := netprobe.NewHTTPExternalProber("https://probe.example/check", time.Second)
+	client, ok := prober.Client.(*http.Client)
+	if !ok {
+		t.Fatalf("prober client = %T", prober.Client)
+	}
+	return client
+}

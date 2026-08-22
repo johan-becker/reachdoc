@@ -17,6 +17,13 @@ func LANReachability() Check {
 
 func runLANReachability(ctx context.Context, env *Env) Result {
 	port := env.Target.Port
+	if local, known := targetIsThisHost(env); known && !local {
+		// Connecting to this host's own addresses on the target's port number
+		// measures whatever happens to run here, not the service being
+		// diagnosed, and either verdict would be about the wrong machine.
+		return skip(fmt.Sprintf("%s is somewhere else, so this host's own LAN addresses say nothing about it.", env.Target.Host)).
+			withDetail("Run reachdoc on the machine that serves the service for the steps that read local state.")
+	}
 	addrs := env.State.LANAddrs
 	if len(addrs) == 0 {
 		return skip("This host has no LAN address to connect to.")
@@ -31,7 +38,7 @@ func runLANReachability(ctx context.Context, env *Env) Result {
 	}
 	var attempts []attempt
 	var connected []netip.Addr
-	var refused, timedOut []netip.Addr
+	var refused, timedOut, unreachable, failed []netip.Addr
 
 	for _, a := range addrs {
 		outcome, _, _ := probeAddr(ctx, env, a, port)
@@ -41,8 +48,12 @@ func runLANReachability(ctx context.Context, env *Env) Result {
 			connected = append(connected, a)
 		case netprobe.OutcomeRefused:
 			refused = append(refused, a)
-		default:
+		case netprobe.OutcomeTimeout:
 			timedOut = append(timedOut, a)
+		case netprobe.OutcomeUnreachable:
+			unreachable = append(unreachable, a)
+		default:
+			failed = append(failed, a)
 		}
 	}
 
@@ -71,7 +82,7 @@ func runLANReachability(ctx context.Context, env *Env) Result {
 			"Bind the service to 0.0.0.0 (all IPv4 interfaces) or :: rather than to a single address, then restart it.",
 			fmt.Sprintf("If it is deliberately bound elsewhere, point reachdoc at the address it is bound to instead of %s.", refused[0]),
 		}
-	default:
+	case len(timedOut) > 0:
 		res.Status = StatusFail
 		res.Summary = fmt.Sprintf("Connections to this host's own LAN address %s are being dropped.", addrPort(timedOut[0], port))
 		res.Detail = append(res.Detail,
@@ -79,6 +90,26 @@ func runLANReachability(ctx context.Context, env *Env) Result {
 		res.Fix = []string{
 			"Check the local firewall result above and add an allow rule for this port.",
 			"If the service runs in a container or a VM, check the container's own network namespace as well: a published port with nothing listening inside the container behaves exactly like this.",
+		}
+	case len(unreachable) > 0:
+		// The kernel refused to send the packet at all. That is a routing or
+		// interface problem, and calling it a firewall DROP -- which is what
+		// the timeout branch says -- sends people to the wrong rule list.
+		res.Status = StatusWarn
+		res.Summary = fmt.Sprintf("This host has no route to its own address %s.", addrPort(unreachable[0], port))
+		res.Detail = append(res.Detail,
+			"The connection attempt never left the host: the kernel had no route for that destination. Nothing was dropped and no firewall was involved.")
+		res.Fix = []string{
+			fmt.Sprintf("Check that the interface holding %s is up and that its route is present: ip route get %s on Linux, route -n get %s on macOS.", unreachable[0], unreachable[0], unreachable[0]),
+			"An address left over from an interface that is now down looks exactly like this.",
+		}
+	default:
+		res.Status = StatusWarn
+		res.Summary = fmt.Sprintf("The connection to this host's own LAN address %s could not be completed.", addrPort(failed[0], port))
+		res.Detail = append(res.Detail,
+			"The attempt failed for a reason that is neither a refusal, a timeout nor a missing route, so nothing can be concluded about a firewall from it.")
+		res.Fix = []string{
+			fmt.Sprintf("Try it by hand and read the error: nc -vz %s %d, or curl -v telnet://%s.", failed[0], port, addrPort(failed[0], port)),
 		}
 	}
 	return res

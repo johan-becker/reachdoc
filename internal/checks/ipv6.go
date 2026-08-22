@@ -19,6 +19,12 @@ func DualStack() Check {
 }
 
 func runDualStack(_ context.Context, env *Env) Result {
+	if local, known := targetIsThisHost(env); known && !local {
+		// Everything this step reasons from -- this host's IPv6 addresses, its
+		// default routes, its public address -- belongs to this machine, so
+		// for a service somewhere else it would be advice about the wrong host.
+		return skip(fmt.Sprintf("%s is somewhere else, so this host's IPv6 situation says nothing about how it is published.", env.Target.Host))
+	}
 	var (
 		aaaa        = env.State.DNSAAAA
 		a           = env.State.DNSA

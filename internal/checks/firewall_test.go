@@ -80,6 +80,56 @@ func TestLocalFirewallReportsEveryBlockingTool(t *testing.T) {
 	wantMentions(t, got, "sudo ufw allow 8096/tcp", "firewall-cmd --permanent --add-port=8096/tcp", "firewall-cmd --reload")
 }
 
+// A tool whose rules say "blocked" but whose own state could not be read is
+// evidence, not proof. Reporting a pass for it -- which is what falling
+// through both branches did -- is the exact inverse of the truth.
+func TestLocalFirewallBlockedByAToolOfUnknownStateWarns(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.Firewall = &fake.Firewall{List: []netprobe.FirewallStatus{{
+		Tool: "pf", Present: true, Active: netprobe.Unknown, PortAllowed: netprobe.No,
+		Summary: "A pf rule blocks inbound 8096/tcp.",
+	}}}
+
+	got := runLocalFirewall(context.Background(), env)
+
+	wantStatus(t, got, StatusWarn)
+	wantMentions(t, got, "pf", "/etc/pf.conf")
+}
+
+// Two front ends reading the same kernel state and disagreeing is a reason to
+// say so, not to pick the pessimistic one and stop the whole chain.
+func TestLocalFirewallContradictionWarnsRatherThanBlames(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.Firewall = &fake.Firewall{List: []netprobe.FirewallStatus{
+		{Tool: "ufw", Present: true, Active: netprobe.Yes, PortAllowed: netprobe.Yes,
+			Summary: "ufw is active and allows 8096/tcp from anywhere."},
+		{Tool: "iptables", Present: true, Active: netprobe.Yes, PortAllowed: netprobe.No,
+			Summary: "The iptables INPUT policy is DROP and no rule accepts 8096/tcp."},
+	}}
+
+	got := runLocalFirewall(context.Background(), env)
+
+	wantStatus(t, got, StatusWarn)
+	wantMentions(t, got, "disagree", "ufw", "iptables")
+}
+
+// An installed but inactive tool is not a second opinion: it contradicts
+// nobody, so a real blocker still fails the check.
+func TestLocalFirewallInactiveToolDoesNotSoftenABlocker(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	env.Firewall = &fake.Firewall{List: []netprobe.FirewallStatus{
+		{Tool: "ufw", Present: true, Active: netprobe.No, PortAllowed: netprobe.Yes,
+			Summary: "ufw is installed but inactive, so it is not blocking anything."},
+		{Tool: "iptables", Present: true, Active: netprobe.Yes, PortAllowed: netprobe.No,
+			Summary: "An iptables rule reachable from INPUT drops 8096/tcp."},
+	}}
+
+	got := runLocalFirewall(context.Background(), env)
+
+	wantStatus(t, got, StatusFail)
+	wantMentions(t, got, "iptables", "sudo iptables -I INPUT -p tcp --dport 8096 -j ACCEPT")
+}
+
 func TestLocalFirewallNothingInspectableWarnsWithOSGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		goos   string

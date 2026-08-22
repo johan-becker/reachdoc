@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,10 +28,19 @@ type HTTPExternalProber struct {
 }
 
 // NewHTTPExternalProber returns a prober that talks to endpoint.
+//
+// The client uses no proxy: the endpoint is one the user named, and sending
+// the request to HTTPS_PROXY instead would hand their address and port to a
+// third party they did not name.
 func NewHTTPExternalProber(endpoint string, timeout time.Duration) *HTTPExternalProber {
 	return &HTTPExternalProber{
 		Client: &http.Client{
-			Timeout:       timeout,
+			Timeout: timeout,
+			Transport: &http.Transport{
+				Proxy:               nil,
+				DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
+				TLSHandshakeTimeout: timeout,
+			},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		Endpoint: endpoint,
@@ -52,6 +62,10 @@ func (p *HTTPExternalProber) ProbePort(ctx context.Context, host string, port in
 	if err != nil {
 		return ExternalProbe{}, err
 	}
+	// The endpoint is reported and written into --json, which is exactly the
+	// artefact people paste into a bug report, so the credentials only ever go
+	// on the wire.
+	shown := RedactURL(target)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return ExternalProbe{}, err
@@ -67,17 +81,17 @@ func (p *HTTPExternalProber) ProbePort(ctx context.Context, host string, port in
 		defer resp.Body.Close()
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return ExternalProbe{Endpoint: target}, fmt.Errorf("the prober answered HTTP %d", resp.StatusCode)
+		return ExternalProbe{Endpoint: shown}, fmt.Errorf("the prober answered HTTP %d", resp.StatusCode)
 	}
 	body, err := readLimited(resp.Body, maxProbeBody)
 	if err != nil {
-		return ExternalProbe{Endpoint: target}, err
+		return ExternalProbe{Endpoint: shown}, err
 	}
 	open, detail, err := ParseProbeAnswer(body)
 	if err != nil {
-		return ExternalProbe{Endpoint: target}, err
+		return ExternalProbe{Endpoint: shown}, err
 	}
-	return ExternalProbe{Open: open, Endpoint: target, Detail: detail}, nil
+	return ExternalProbe{Open: open, Endpoint: shown, Detail: detail}, nil
 }
 
 // maxProbeBody caps how much of a prober's answer is read.
@@ -105,6 +119,24 @@ func ProbeURL(endpoint, host string, port int) (string, error) {
 	q.Set("port", fmt.Sprint(port))
 	u.RawQuery = q.Encode()
 	return u.String(), nil
+}
+
+// RedactURL removes the password from a URL's userinfo, so that an endpoint
+// with credentials in it can be reported without printing them. A private
+// prober authenticated by a token in the URL is the normal case, and the
+// endpoint ends up in --json output.
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPassword := u.User.Password(); hasPassword {
+		u.User = url.UserPassword(u.User.Username(), "xxxxx")
+	} else {
+		// A bare userinfo is a token far more often than it is a user name.
+		u.User = url.User("xxxxx")
+	}
+	return u.String()
 }
 
 // ParseProbeAnswer reads a prober's response body.

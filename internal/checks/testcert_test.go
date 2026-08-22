@@ -30,6 +30,11 @@ type certSpec struct {
 	ipAddresses []net.IP
 	notBefore   time.Time
 	notAfter    time.Time
+	// leaf makes a self-signed certificate an ordinary end-entity certificate:
+	// not a CA, and without the certificate-signing key usage. That is the
+	// shape Go's generate_cert.go, node-forge/selfsigned and most appliance
+	// defaults produce, and it is the one a service generates on first start.
+	leaf bool
 }
 
 func newTestCA(t *testing.T) *testCA {
@@ -100,8 +105,10 @@ func createCert(t *testing.T, spec certSpec, parent *x509.Certificate, parentKey
 	signer, signerKey := parent, parentKey
 	if signer == nil {
 		// Self-signed: the template is its own parent.
-		template.IsCA = true
-		template.KeyUsage |= x509.KeyUsageCertSign
+		if !spec.leaf {
+			template.IsCA = true
+			template.KeyUsage |= x509.KeyUsageCertSign
+		}
 		signer, signerKey = template, key
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, signer, &key.PublicKey, signerKey)

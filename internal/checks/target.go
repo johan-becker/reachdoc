@@ -151,8 +151,11 @@ func ParseTarget(raw string, portOverride int) (Target, error) {
 	}
 
 	if addr, err := netip.ParseAddr(strings.Trim(t.Host, "[]")); err == nil {
-		t.IP = addr
-		t.Host = addr.String()
+		// ::ffff:45.83.12.9 is an IPv4 address written the long way. Left
+		// mapped it reports Is6, and the dual-stack check would then tell the
+		// user that their IPv4 address needs IPv6 on this host to be reached.
+		t.IP = addr.Unmap()
+		t.Host = t.IP.String()
 	} else if strings.ContainsAny(t.Host, "[]") {
 		return Target{}, fmt.Errorf("cannot parse %q as a host", t.Host)
 	}

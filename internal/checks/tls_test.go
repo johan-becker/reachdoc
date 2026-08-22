@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,6 +88,35 @@ func TestTLSExpiringSoonWarns(t *testing.T) {
 	wantMentions(t, got, "expires in 9 day(s)", "http-01", "port 80")
 }
 
+// The threshold is a spec-named constant, so both sides of it are pinned:
+// under 21 days warns, 21 days and more passes.
+func TestTLSExpiryWarningBoundary(t *testing.T) {
+	tests := []struct {
+		name string
+		left time.Duration
+		want Status
+	}{
+		{"20 days", 20 * 24 * time.Hour, StatusWarn},
+		{"just under 21 days", 21*24*time.Hour - time.Hour, StatusWarn},
+		{"exactly 21 days", 21 * 24 * time.Hour, StatusPass},
+		{"21 days and 23 hours", 21*24*time.Hour + 23*time.Hour, StatusPass},
+		{"22 days", 22 * 24 * time.Hour, StatusPass},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := newTestCA(t)
+			leaf := ca.issue(t, certSpec{
+				commonName: "media.example.com",
+				dnsNames:   []string{"media.example.com"},
+				notAfter:   testTime.Add(tc.left),
+			})
+			env := tlsEnv(t, ca, leaf, ca.cert)
+
+			wantStatus(t, runTLS(context.Background(), env), tc.want)
+		})
+	}
+}
+
 func TestTLSNotYetValidCertificateFails(t *testing.T) {
 	ca := newTestCA(t)
 	leaf := ca.issue(t, certSpec{
@@ -118,13 +148,76 @@ func TestTLSWrongHostCertificateFails(t *testing.T) {
 }
 
 func TestTLSSelfSignedCertificateFails(t *testing.T) {
-	leaf := selfSigned(t, certSpec{commonName: "media.example.com", dnsNames: []string{"media.example.com"}})
-	env := tlsEnv(t, nil, leaf)
+	// Both shapes of self-signed certificate have to be recognised: the one
+	// that marks itself a CA, and the ordinary end-entity certificate a
+	// service generates on first start, which does not.
+	for _, tc := range []struct {
+		name string
+		leaf bool
+	}{
+		{"self-signed CA", false},
+		{"self-signed end-entity certificate", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leaf := selfSigned(t, certSpec{
+				commonName: "media.example.com",
+				dnsNames:   []string{"media.example.com"},
+				leaf:       tc.leaf,
+			})
+			env := tlsEnv(t, nil, leaf)
 
-	got := runTLS(context.Background(), env)
+			got := runTLS(context.Background(), env)
 
-	wantStatus(t, got, StatusFail)
-	wantMentions(t, got, "self-signed", "certbot", "dns-01", "caddy")
+			wantStatus(t, got, StatusFail)
+			wantMentions(t, got, "self-signed", "certbot", "dns-01", "caddy")
+			// The wrong diagnosis here is "the intermediate is missing", whose
+			// fix -- serve fullchain.pem -- cannot work for a certificate that
+			// has no issuer above it.
+			for _, d := range append(append([]string{got.Summary}, got.Detail...), got.Fix...) {
+				if strings.Contains(d, "fullchain") {
+					t.Errorf("result suggests serving a full chain: %q", d)
+				}
+			}
+		})
+	}
+}
+
+// Every remediation that names the target has to survive an IP literal: no
+// public authority issues a certificate for an address, so "certbot -d
+// 192.168.1.25" is a command that cannot work.
+func TestTLSIPTargetIsNeverToldToRunCertbotForAnAddress(t *testing.T) {
+	cases := map[string]func(t *testing.T) *Env{
+		"self-signed": func(t *testing.T) *Env {
+			leaf := selfSigned(t, certSpec{commonName: "jellyfin", ipAddresses: []net.IP{net.ParseIP("192.168.1.25")}, leaf: true})
+			return tlsEnv(t, nil, leaf)
+		},
+		"untrusted issuer": func(t *testing.T) *Env {
+			ca := newTestCA(t)
+			leaf := ca.issue(t, certSpec{commonName: "jellyfin", ipAddresses: []net.IP{net.ParseIP("192.168.1.25")}})
+			return tlsEnv(t, newTestCA(t), leaf, ca.cert)
+		},
+		"wrong name": func(t *testing.T) *Env {
+			ca := newTestCA(t)
+			leaf := ca.issue(t, certSpec{commonName: "media", dnsNames: []string{"media.example.com"}})
+			return tlsEnv(t, ca, leaf, ca.cert)
+		},
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := build(t)
+			env.Target, _ = ParseTarget("https://192.168.1.25:8443", 0)
+
+			got := runTLS(context.Background(), env)
+
+			wantStatus(t, got, StatusFail)
+			for _, fix := range got.Fix {
+				if strings.Contains(fix, "-d 192.168.1.25") {
+					t.Errorf("fix asks a public CA for a certificate for an address: %q", fix)
+				}
+			}
+			wantMentions(t, got, "dns name")
+		})
+	}
 }
 
 func TestTLSMissingIntermediateFails(t *testing.T) {

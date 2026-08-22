@@ -121,6 +121,13 @@ func verdictFor(results []checks.Result) Verdict {
 	if len(results) == 0 {
 		return Verdict{Status: checks.StatusWarn, Cause: "Nothing was checked."}
 	}
+	if checks.Interrupted(results) {
+		return Verdict{
+			Status: checks.StatusWarn,
+			Cause:  "The run was interrupted, so this report covers only the steps that finished. Nothing below them was checked.",
+			Fix:    []string{"Run reachdoc again and let it finish for a complete answer."},
+		}
+	}
 	return Verdict{
 		Status: checks.StatusPass,
 		Cause:  "Everything reachdoc can check from here is working. If the service is still unreachable, the problem is beyond this host's view: an ISP filtering the port, or something at the client's end.",
@@ -134,9 +141,12 @@ func ExitCodeFor(results []checks.Result) int {
 		return ExitFail
 	case checks.StatusWarn:
 		return ExitWarn
-	default:
-		return ExitOK
 	}
+	if checks.Interrupted(results) {
+		// An interrupted run proves nothing, so it must not exit 0.
+		return ExitWarn
+	}
+	return ExitOK
 }
 
 // WriteJSON writes the document as indented JSON with a trailing newline.

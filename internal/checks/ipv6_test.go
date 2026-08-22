@@ -146,3 +146,17 @@ func TestHasIPv6Gateway(t *testing.T) {
 		})
 	}
 }
+
+// The dual-stack advice -- publish an AAAA record, remove an AAAA record -- is
+// all about the host reachdoc runs on. For a target on another machine it
+// would name someone else's host, so the step does not apply.
+func TestDualStackSkipsATargetOnAnotherMachine(t *testing.T) {
+	env := testEnv(t, "http://198.51.100.7:8096")
+	env.Interfaces = lanInterfaces()
+	env.State.GlobalV6 = []netip.Addr{addr("2a02:8071:3d1:1a00::50")}
+
+	got := runDualStack(context.Background(), env)
+
+	wantStatus(t, got, StatusSkip)
+	wantMentions(t, got, "198.51.100.7", "somewhere else")
+}

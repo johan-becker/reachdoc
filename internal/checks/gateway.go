@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
 )
@@ -57,7 +58,7 @@ func runDefaultGateway(ctx context.Context, env *Env) Result {
 	for _, g := range gws {
 		var got netprobe.DialOutcome
 		for _, port := range gatewayProbePorts {
-			outcome, _, _ := probeAddr(ctx, env, g.Addr, port)
+			outcome, _, _ := probeAddr(ctx, env, gatewayDialAddr(g), port)
 			got = outcome
 			if outcome.HostAnswered() {
 				answered = append(answered, GatewayName(g))
@@ -86,9 +87,23 @@ func runDefaultGateway(ctx context.Context, env *Env) Result {
 	res.Detail = append(res.Detail,
 		"That is not conclusive: many routers drop unsolicited traffic to themselves, and reachdoc only knocks on a few common ports rather than sending ICMP, which would need root.")
 	res.Fix = []string{
-		fmt.Sprintf("If the internet works from this host, ignore this. If it does not, ping %s to confirm the router is up.", gws[0].Addr),
+		fmt.Sprintf("If the internet works from this host, ignore this. If it does not, ping %s to confirm the router is up.", GatewayName(gws[0])),
 	}
 	return res
+}
+
+// gatewayDialAddr is the address to actually connect to.
+//
+// The IPv6 default route on an ordinary host is "default via fe80::1 dev eth0",
+// and a link-local address means nothing without the interface it belongs to:
+// the kernel cannot choose one for an unqualified fe80:: destination, so every
+// probe fails and a perfectly healthy router is reported as silent. netip
+// carries the zone, and AddrPort renders it as [fe80::1%eth0]:80.
+func gatewayDialAddr(g netprobe.Gateway) netip.Addr {
+	if g.Interface == "" || g.Addr.Zone() != "" || !g.Addr.Is6() || !g.Addr.IsLinkLocalUnicast() {
+		return g.Addr
+	}
+	return g.Addr.WithZone(g.Interface)
 }
 
 func ifaceName(g netprobe.Gateway) string {

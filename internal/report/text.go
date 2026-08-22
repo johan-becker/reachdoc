@@ -54,8 +54,8 @@ func WriteText(w io.Writer, doc Document, opts Options) error {
 	b := &strings.Builder{}
 	p := printer{b: b, color: opts.Color, width: width}
 
-	p.line(p.paint(ansiBold, "reachdoc "+doc.Version) + p.paint(ansiGrey, "  https://github.com/johan-becker/reachdoc"))
-	p.line("Diagnosing " + p.paint(ansiBold, doc.Target.String()))
+	p.line(p.paint(ansiBold, "reachdoc "+clean(doc.Version)) + p.paint(ansiGrey, "  https://github.com/johan-becker/reachdoc"))
+	p.line("Diagnosing " + p.paint(ansiBold, clean(doc.Target.String())))
 	p.line("")
 
 	for _, res := range doc.Results {
@@ -93,9 +93,9 @@ func (p *printer) paint(code, s string) string {
 // then its supporting detail and its remediation.
 func (p *printer) result(res checks.Result, verbose bool) {
 	glyph, color := glyphFor(res.Status)
-	title := res.Title
+	title := clean(res.Title)
 	if title == "" {
-		title = res.ID
+		title = clean(res.ID)
 	}
 	padded := title
 	if len(padded) < titleColumn {
@@ -163,7 +163,7 @@ func (p *printer) verdict(v Verdict) {
 	}
 	p.line(p.paint(ansiBold+color, heading))
 	if v.Title != "" {
-		p.line("  " + p.paint(ansiBold, v.Title))
+		p.line("  " + p.paint(ansiBold, clean(v.Title)))
 	}
 	for _, chunk := range wrap(v.Cause, p.width-2) {
 		p.line("  " + chunk)
@@ -207,11 +207,47 @@ func summaryLine(s Summary, exitCode int) string {
 	return strings.Join(parts, ", ") + fmt.Sprintf("  (exit %d)", exitCode)
 }
 
+// clean removes terminal control characters from text that came from somewhere
+// else.
+//
+// Much of what this report prints is remote-controlled: certificate subjects
+// and SANs, DNS names decoded from wire labels, an external prober's answer.
+// A hostile server can put ANSI escapes in any of them, and a report that
+// writes them through can be made to clear the screen and paint its own green
+// verdict above the real one. Tab and newline survive; everything else in C0,
+// DEL and C1 becomes U+FFFD, and reachdoc's own colouring is applied
+// afterwards.
+func clean(s string) string {
+	if strings.IndexFunc(s, isControlRune) < 0 {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if isControlRune(r) {
+			return '\uFFFD'
+		}
+		return r
+	}, s)
+}
+
+func isControlRune(r rune) bool {
+	switch {
+	case r == '\n' || r == '\t':
+		return false
+	case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
+		return true
+	default:
+		return false
+	}
+}
+
 // wrap breaks text into lines no longer than width, on spaces where it can.
 // A word longer than the width is left alone rather than cut, because the long
 // words here are commands and URLs that must stay copy-pasteable.
+//
+// Everything a check reports reaches the terminal through here, which is why
+// this is where control characters are removed.
 func wrap(text string, width int) []string {
-	text = strings.TrimSpace(text)
+	text = clean(strings.TrimSpace(text))
 	if text == "" {
 		return nil
 	}

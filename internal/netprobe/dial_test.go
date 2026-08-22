@@ -126,3 +126,24 @@ type dialerFunc func(ctx context.Context, network, address string) (net.Conn, er
 func (f dialerFunc) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	return f(ctx, network, address)
 }
+
+// A cancelled dial says nothing about the destination. Classified as an
+// ordinary error it reaches the LAN check's "the packets disappear" branch and
+// a Ctrl-C is reported as a firewall dropping traffic.
+func TestClassifyDialErrorCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := (&net.Dialer{}).DialContext(ctx, "tcp", "192.0.2.1:9")
+	if err == nil {
+		t.Fatal("dialling with a cancelled context should fail")
+	}
+	if got := ClassifyDialError(err); got != OutcomeCancelled {
+		t.Errorf("ClassifyDialError(%v) = %q, want %q", err, got, OutcomeCancelled)
+	}
+	if got := ClassifyDialError(&net.OpError{Op: "dial", Net: "tcp", Err: context.Canceled}); got != OutcomeCancelled {
+		t.Errorf("wrapped context.Canceled = %q, want %q", got, OutcomeCancelled)
+	}
+	if OutcomeCancelled.Describe() == "" {
+		t.Error("OutcomeCancelled has no description")
+	}
+}
