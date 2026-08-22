@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # reachdoc has no dependencies, so nothing should ever be downloaded during a
+  # build. Pinning the toolchain keeps that true.
+  GOTOOLCHAIN: local
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} / go ${{ matrix.go }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        go: ["1.23", "stable"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+
+      - name: gofmt
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt'd:"
+            echo "$unformatted"
+            gofmt -d .
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build
+        run: go build ./...
+
+      - name: go test -race
+        run: go test -race ./...
+
+  no-dependencies:
+    name: standard library only
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      # The README claims reachdoc depends on nothing but the standard library.
+      # This job is what keeps that claim honest.
+      - name: go.mod declares no requirements
+        shell: bash
+        run: |
+          if grep -qE '^\s*require' go.mod; then
+            echo "go.mod has grown a dependency:"
+            grep -nE '^\s*require' -A5 go.mod
+            exit 1
+          fi
+
+      - name: no go.sum, no vendor directory
+        shell: bash
+        run: |
+          for path in go.sum vendor; do
+            if [ -e "$path" ]; then
+              echo "$path exists, which means something outside the standard library was added"
+              exit 1
+            fi
+          done
+
+      - name: every import is standard library or reachdoc's own
+        shell: bash
+        run: |
+          # A standard library import path never has a dot in its first element;
+          # anything that does came from a module host.
+          external="$(go list -deps ./... \
+            | grep -vE '^github\.com/johan-becker/reachdoc' \
+            | grep -E '^[^/]+\.[^/]+/' || true)"
+          if [ -n "$external" ]; then
+            echo "these packages are not from the standard library:"
+            echo "$external"
+            exit 1
+          fi
+          echo "only standard library packages are imported"
+
+  offline:
+    name: tests with no network
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      # The tests are meant to pass with the cable unplugged: every external
+      # interaction is behind an interface and every test wires a fake. Running
+      # them in a network namespace with no usable interface proves it, rather
+      # than trusting that nobody ever adds a socket to a test.
+      - name: go test in an empty network namespace
+        run: |
+          sudo env "PATH=$PATH" \
+            GOTOOLCHAIN=local \
+            GOPROXY=off \
+            GOCACHE=/tmp/reachdoc-gocache \
+            GOMODCACHE=/tmp/reachdoc-gomodcache \
+            unshare --net -- go test ./...
