@@ -9,6 +9,31 @@ the release: fields are added, never removed or repurposed, without incrementing
 
 ## [Unreleased]
 
+### Changed
+
+- **reachdoc is licensed under the Apache License, Version 2.0.** It is open
+  source, under an OSI-approved licence. Use in production is free at any
+  organisation size, commercially or not, including inside a closed-source
+  product and as a hosted, managed, embedded or resold service. Redistribution
+  carries the usual Apache-2.0 conditions: keep the notices, ship the licence,
+  pass on `NOTICE`, and say which files you changed. Section 3 grants an
+  express patent licence from every contributor and terminates it for anyone
+  who brings a patent suit over the software. The text in `LICENSE` is the
+  unmodified Apache-2.0 as published by the Apache Software Foundation.
+
+### Added
+
+- **`TRADEMARKS.md`.** The code licence grants no rights in the reachdoc name or
+  logo. Nominative use ("works with reachdoc", "a fork of reachdoc") is fine;
+  shipping a fork, distribution, hosted service or product *under* the name, or
+  claiming an official domain, package or handle, is not.
+- **`NOTICE`.** The attribution file that Apache-2.0 section 4(d) asks
+  redistributors to pass on.
+- **`DCO`, and contributor terms in `CONTRIBUTING.md`.** Contributions are taken
+  under the Developer Certificate of Origin 1.1 with `Signed-off-by` required.
+  Contributions are licensed under Apache-2.0 on the same terms as the rest of
+  the project, patent grant included. Contributors keep their copyright.
+
 ### Fixed
 
 - **nftables is read one address family at a time.** `nft list ruleset` prints a table
