@@ -62,7 +62,11 @@ func (s *SystemFirewall) Inspect(ctx context.Context, port int, proto string) ([
 			out = append(out, ParseFirewalld(state, text, port, proto))
 		}
 		if text, ok := run("nft", "list", "ruleset"); ok {
-			out = append(out, ParseNFTables(text, port, proto))
+			// One verdict per family: "nft list ruleset" prints "table ip
+			// filter" and "table ip6 filter" side by side on every host using
+			// iptables-nft, and folding them together lets an IPv4 accept
+			// stand in for an IPv6 drop.
+			out = append(out, ParseNFTablesByFamily(text, port, proto)...)
 		}
 		if text, ok := run("iptables", "-S"); ok {
 			st := ParseIPTables(text, port, proto)
@@ -422,34 +426,135 @@ func parseFirewalldZones(text string, port int, proto string) []firewalldZone {
 	return zones
 }
 
-// ParseNFTables reads "nft list ruleset".
+// ParseNFTables reads "nft list ruleset" as a single verdict covering every
+// family the ruleset filters.
+//
+// Where the ruleset keeps a table per family and the two disagree, the denying
+// family wins: a port is only reachable over the family whose ruleset lets it
+// in. SystemFirewall does not use this -- it calls ParseNFTablesByFamily, so
+// that the IPv4 and IPv6 steps each get their own evidence -- and this form
+// exists for a caller that wants one answer for the whole host.
 func ParseNFTables(text string, port int, proto string) FirewallStatus {
+	statuses := ParseNFTablesByFamily(text, port, proto)
+	if len(statuses) == 1 {
+		return statuses[0]
+	}
+	merged := statuses[0]
+	merged.Family = FamilyBoth
+	for _, st := range statuses[1:] {
+		if st.Active == Yes {
+			merged.Active = Yes
+		}
+		if st.DefaultInboundDeny == Yes {
+			merged.DefaultInboundDeny = Yes
+		}
+		// No beats Unknown beats Yes: the strictest family decides.
+		if st.PortAllowed == No || (st.PortAllowed == Unknown && merged.PortAllowed == Yes) {
+			merged.PortAllowed = st.PortAllowed
+			merged.Summary = st.Summary
+			merged.Notes = st.Notes
+		}
+	}
+	return merged
+}
+
+// ParseNFTablesByFamily reads "nft list ruleset" and returns one verdict per
+// address family the ruleset filters.
+//
+// nftables keeps a table per family and prints them side by side: every host
+// that uses iptables-nft -- which is the default on Debian and Ubuntu -- shows
+// a "table ip filter" and a "table ip6 filter" in the same output, with
+// different rules in each. Walking all of them into one verdict is how an
+// IPv4 accept comes to stand in for an IPv6 drop, which is precisely the
+// mistake the IPv6 firewall step exists to catch.
+//
+// A ruleset written entirely in the "inet" family covers both at once and
+// still produces a single verdict, because there is only one answer to give.
+func ParseNFTablesByFamily(text string, port int, proto string) []FirewallStatus {
 	st := FirewallStatus{Tool: "nftables", Present: true}
 	if strings.TrimSpace(text) == "" {
 		st.Active = No
 		st.PortAllowed = Yes
 		st.Summary = "The nftables ruleset is empty, so it is not blocking anything."
-		return st
+		return []FirewallStatus{st}
 	}
 	if strings.Contains(text, "Operation not permitted") || strings.Contains(text, "permission denied") {
 		st.PortAllowed = Unknown
 		st.Summary = "The nftables ruleset could not be read; run reachdoc as root to inspect it."
-		return st
+		return []FirewallStatus{st}
 	}
 
 	chains, order := parseNFTChains(text)
 	var base []*nftChain
+	split := false
 	for _, c := range order {
-		if c.hookInput {
-			base = append(base, c)
+		if !c.hookInput {
+			continue
+		}
+		family, ok := nftFamily(c.table)
+		if !ok {
+			// An arp or unrecognised table filters no TCP port, and reading it
+			// as one would be inventing a verdict out of a chain that cannot
+			// produce it.
+			continue
+		}
+		base = append(base, c)
+		if family != FamilyBoth {
+			split = true
 		}
 	}
 	if len(base) == 0 {
 		st.PortAllowed = Unknown
 		st.Summary = "The nftables ruleset has no input chain that applies."
-		return st
+		return []FirewallStatus{st}
 	}
-	st.Active = Yes
+	if !split {
+		return []FirewallStatus{nftFamilyVerdict(chains, base, FamilyBoth, port, proto)}
+	}
+
+	var out []FirewallStatus
+	for _, family := range []AddrFamily{FamilyIPv4, FamilyIPv6} {
+		var applies []*nftChain
+		for _, c := range base {
+			if f, _ := nftFamily(c.table); f.Covers(family) {
+				applies = append(applies, c)
+			}
+		}
+		if len(applies) == 0 {
+			// Nothing in this ruleset filters that family at all, and an
+			// absence of rules is not a verdict about them.
+			continue
+		}
+		out = append(out, nftFamilyVerdict(chains, applies, family, port, proto))
+	}
+	return out
+}
+
+// nftFamily reads the address family out of an nftables table declaration.
+// "nft list ruleset" always names it first: "table ip filter", "table ip6
+// filter", "table inet filter".
+func nftFamily(table string) (AddrFamily, bool) {
+	fields := strings.Fields(table)
+	if len(fields) == 0 {
+		return FamilyBoth, false
+	}
+	switch fields[0] {
+	case "ip":
+		return FamilyIPv4, true
+	case "ip6":
+		return FamilyIPv6, true
+	case "inet", "bridge", "netdev":
+		return FamilyBoth, true
+	default:
+		return FamilyBoth, false
+	}
+}
+
+// nftFamilyVerdict walks one family's base input chains and judges the port.
+// Each family gets a walk of its own: sharing one would let a rule in the IPv4
+// table answer a question about IPv6.
+func nftFamilyVerdict(chains map[string]*nftChain, base []*nftChain, family AddrFamily, port int, proto string) FirewallStatus {
+	st := FirewallStatus{Tool: "nftables", Present: true, Family: family, Active: Yes}
 
 	w := &nftWalk{chains: chains, visited: map[string]bool{}, port: port, proto: proto}
 	for _, c := range base {
@@ -487,7 +592,18 @@ func ParseNFTables(text string, port int, proto string) FirewallStatus {
 		st.PortAllowed = Yes
 		st.Summary = fmt.Sprintf("The nftables input chain accepts by default and nothing blocks %d/%s.", port, proto)
 	}
+	if family != FamilyBoth {
+		st.Notes = append(st.Notes, fmt.Sprintf("This is the %s half of the ruleset. nftables keeps a table per family here, and the other family is judged on its own rules.", familyWord(family)))
+	}
 	return st
+}
+
+// familyWord names an address family the way the report spells it.
+func familyWord(f AddrFamily) string {
+	if f == FamilyIPv6 {
+		return "IPv6"
+	}
+	return "IPv4"
 }
 
 // nftChain is one "chain NAME { ... }" block of an nft ruleset.
