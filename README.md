@@ -291,6 +291,10 @@ being diagnosed over plain HTTP; otherwise it passes, and its advice appears und
 verdict when nothing else in the chain is broken — which is precisely when the service's
 own configuration is the last suspect standing.
 
+That cuts both ways: a preset warning never becomes the verdict while anything on the
+network has warned. Step 0 is not a network check, and an opinion about a port number
+must not bury a firewall that could not be read.
+
 `--preset-file FILE` adds your own, and replaces a built-in of the same name:
 
 ```json
