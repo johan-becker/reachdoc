@@ -140,11 +140,12 @@ If your ISP has put your line behind carrier-grade NAT, the router's WAN address
 `100.64.0.0/10` (RFC 6598), your public IPv4 address is shared with hundreds of other
 customers, and **no port forward on your side can ever work**. Every hour spent on
 UPnP, a different router or a firewall rule is wasted. Most guides never mention it,
-and the router's own status page states it without comment.
+and the router's status page shows the address without a word of explanation.
 
-reachdoc detects it from three angles: the WAN address you pass it, this host's own
+reachdoc detects it from three angles: the WAN address you hand it, this host's own
 egress address, and the address a public endpoint echoes back. Step 6 of a run where
-the WAN address was read off the router's status page and handed over with `--wan-ip`:
+the WAN address was supplied with `--wan-ip` — the exact command is under the
+transcript, because it matters here:
 
 ```console
  x  NAT and CGNAT               This line is behind carrier-grade NAT, so no port forward can
