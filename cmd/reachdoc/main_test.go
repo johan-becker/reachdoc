@@ -714,3 +714,54 @@ func TestExplainEveryCheckRenders(t *testing.T) {
 		})
 	}
 }
+
+func TestFixScriptPrintsAScriptRatherThanAReport(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--fix-script", "http://media.example.com:8096"}, &out, &errOut,
+		fakeEnv(func(env *checks.Env) {
+			env.Firewall = &fake.Firewall{List: []netprobe.FirewallStatus{{
+				Tool: "ufw", Present: true, Active: netprobe.Yes, PortAllowed: netprobe.No,
+				DefaultInboundDeny: netprobe.Yes,
+				Summary:            "ufw is active and has no rule for 8096/tcp.",
+			}}}
+		}))
+
+	if code != report.ExitFail {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitFail, out.String())
+	}
+	got := out.String()
+	if !strings.HasPrefix(got, "#!/bin/sh\n") {
+		t.Fatalf("no shebang:\n%s", got)
+	}
+	if strings.Contains(got, "MOST LIKELY CAUSE") {
+		t.Errorf("the human report leaked into the script:\n%s", got)
+	}
+	if !strings.Contains(got, "sudo ufw allow 8096/tcp") {
+		t.Errorf("the remediation command is missing:\n%s", got)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(got), " "), "reachdoc did not run any of this") {
+		t.Errorf("the safety statement is missing:\n%s", got)
+	}
+}
+
+func TestFixScriptAndJSONTogetherIsAUsageError(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--json", "--fix-script", "media.example.com"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitUsage {
+		t.Fatalf("exit = %d, want %d", code, report.ExitUsage)
+	}
+	if !strings.Contains(errOut.String(), "pick one") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+func TestFixScriptOnAHealthyHostIsEmptyOnPurpose(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--fix-script", "http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitOK {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitOK, out.String())
+	}
+	if !strings.Contains(out.String(), "found nothing that needs a command") {
+		t.Errorf("an empty script has to say why:\n%s", out.String())
+	}
+}

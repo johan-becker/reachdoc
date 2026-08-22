@@ -40,6 +40,7 @@ type options struct {
 	port            int
 	timeout         time.Duration
 	asJSON          bool
+	fixScript       bool
 	verbose         bool
 	continueOnFail  bool
 	external        bool
@@ -105,6 +106,19 @@ func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
 	results := checks.Run(ctx, env, checks.Chain())
 	doc := report.Build(env.Target, results, started, time.Since(started))
 
+	if opts.fixScript {
+		// Printed, never executed. The exit code still reports the diagnosis,
+		// the way --json does, so that a script generated in a cron job can be
+		// told apart from a clean run.
+		if err := report.WriteFixScript(stdout, doc, report.ScriptOptions{
+			GOOS:    env.GOOS,
+			Command: "reachdoc " + strings.Join(args, " "),
+		}); err != nil {
+			fmt.Fprintf(stderr, "reachdoc: writing the script: %v\n", err)
+			return report.ExitFail
+		}
+		return doc.ExitCode
+	}
 	if opts.asJSON {
 		if err := report.WriteJSON(stdout, doc); err != nil {
 			fmt.Fprintf(stderr, "reachdoc: writing the report: %v\n", err)
@@ -166,6 +180,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	fs.IntVar(&opts.port, "port", 0, "TCP `port` to diagnose, overriding any port in TARGET")
 	fs.DurationVar(&opts.timeout, "timeout", 5*time.Second, "`budget` for each individual network operation")
 	fs.BoolVar(&opts.asJSON, "json", false, "write the report as JSON with a stable schema")
+	fs.BoolVar(&opts.fixScript, "fix-script", false, "print the remediation as a commented shell script instead of the report; reachdoc never runs it")
 	fs.BoolVar(&opts.verbose, "verbose", false, "show the supporting detail of checks that passed too")
 	fs.BoolVar(&opts.continueOnFail, "continue", false, "run every check instead of stopping at the first failure")
 	fs.BoolVar(&opts.external, "external", false, "ask an external prober to connect to the port from outside (needs --external-prober)")
@@ -234,6 +249,9 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	case "auto", "always", "never":
 	default:
 		return nil, fmt.Errorf("--color must be auto, always or never, got %q", opts.color)
+	}
+	if opts.asJSON && opts.fixScript {
+		return nil, errors.New("--json and --fix-script write different things to the same stream; pick one")
 	}
 	if opts.external && strings.TrimSpace(opts.externalProber) == "" {
 		return nil, errors.New("--external needs --external-prober=URL: reachdoc will not send your address and port to a service it picked for you.\n  " + netprobe.ProbeContract)
