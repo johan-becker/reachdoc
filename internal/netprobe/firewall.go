@@ -303,20 +303,32 @@ func ParseFirewalld(state, zoneList string, port int, proto string) FirewallStat
 	}
 
 	zones := parseFirewalldZones(zoneList, port, proto)
-	considered := make([]firewalldZone, 0, len(zones))
+	var active []firewalldZone
 	for _, z := range zones {
 		if z.active {
-			considered = append(considered, z)
+			active = append(active, z)
 		}
 	}
+	if len(active) == 0 && len(zones) > 1 {
+		// A full listing where nothing is bound to an interface says nothing
+		// about which zone applies, and one of the built-in zones ("trusted")
+		// accepts everything, so judging on all of them would report any port
+		// as open.
+		st.PortAllowed = Unknown
+		st.Summary = fmt.Sprintf("no firewalld zone is bound to an interface, so which one governs %d/%s could not be established.", port, proto)
+		st.Notes = append(st.Notes, "Check which zone this host's interface is in: sudo firewall-cmd --get-active-zones")
+		return st
+	}
+	// With no active zone and a single-zone listing, that zone is the default
+	// one, which is what firewalld applies to unassigned interfaces.
+	considered := active
 	if len(considered) == 0 {
-		// No zone is marked active: either nothing is bound to an interface, or
-		// this listing does not say. Judge on everything that was readable.
 		considered = zones
 	}
 
-	var allowing []string
+	var allowing, names []string
 	for _, z := range considered {
+		names = append(names, z.name)
 		if z.allows || z.targetAccept {
 			allowing = append(allowing, z.name)
 		}
@@ -324,23 +336,18 @@ func ParseFirewalld(state, zoneList string, port int, proto string) FirewallStat
 			st.DefaultInboundDeny = No
 		}
 	}
-	if st.DefaultInboundDeny == Unknown && st.Active == Yes {
+	if st.DefaultInboundDeny == Unknown {
 		st.DefaultInboundDeny = Yes
-	}
-
-	names := make([]string, 0, len(considered))
-	for _, z := range considered {
-		names = append(names, z.name)
 	}
 
 	switch {
 	case len(allowing) > 0:
 		st.PortAllowed = Yes
 		st.Summary = fmt.Sprintf("firewalld zone %q allows %d/%s.", strings.Join(allowing, ", "), port, proto)
-	case st.Active == Yes && len(zones) > 1:
+	case len(zones) > 1:
 		st.PortAllowed = No
 		st.Summary = fmt.Sprintf("no active firewalld zone (%s) has a rule for %d/%s, and their default is to drop.", strings.Join(names, ", "), port, proto)
-	case st.Active == Yes && len(zones) == 1:
+	case len(zones) == 1:
 		// Only one zone was readable, so a rule in the zone this interface is
 		// really bound to would be invisible from here.
 		st.PortAllowed = Unknown

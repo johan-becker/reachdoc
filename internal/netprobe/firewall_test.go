@@ -197,6 +197,31 @@ func TestParseFirewalldSingleZoneIsNotConclusive(t *testing.T) {
 	}
 }
 
+// A full zone listing where nothing is bound to an interface cannot say which
+// zone governs the port, and the built-in "trusted" zone accepts everything --
+// so judging on all of them would report every port as open.
+func TestParseFirewalldWithNoActiveZoneIsUnknown(t *testing.T) {
+	listing := `public
+  target: default
+  interfaces:
+  services: ssh
+  ports:
+
+trusted
+  target: ACCEPT
+  interfaces:
+  services:
+  ports:
+`
+	got := ParseFirewalld("running\n", listing, 8096, "tcp")
+	if got.PortAllowed != Unknown {
+		t.Fatalf("got %+v, want unknown when no zone is bound to an interface", got)
+	}
+	if len(got.Notes) == 0 || !strings.Contains(strings.Join(got.Notes, " "), "--get-active-zones") {
+		t.Errorf("notes %v should say how to find the zone in use", got.Notes)
+	}
+}
+
 func TestSystemFirewallReadsEveryFirewalldZone(t *testing.T) {
 	cmd := &stubCommander{
 		paths: map[string]string{"firewall-cmd": "/usr/bin/firewall-cmd"},
