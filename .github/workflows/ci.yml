@@ -230,3 +230,44 @@ jobs:
               sys.exit(1)
           print("every relative link resolves")
           PY
+
+  # CONTRIBUTING.md says a commit without a sign-off cannot be merged, and the
+  # pull request template asks for it in the checklist. Nothing enforced it, so
+  # the rule lived only in prose. This job is the enforcement.
+  dco:
+    name: sign-off
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every commit in the range has to be readable, not just the tip.
+          fetch-depth: 0
+
+      - name: every commit carries a Signed-off-by trailer
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${BASE:-}" ]; then
+            range="$BASE..$HEAD_SHA"
+          else
+            # A push or a manual run: check the tip commit only, since the
+            # commits below it were already checked when they were proposed.
+            range="-1 HEAD"
+          fi
+          missing=0
+          while read -r sha; do
+            [ -n "$sha" ] || continue
+            if ! git log -1 --format='%B' "$sha" | grep -qE '^Signed-off-by: .+ <.+@.+>$'; then
+              echo "- $sha $(git log -1 --format='%s' "$sha") — no Signed-off-by"
+              missing=1
+            fi
+          done < <(git rev-list --no-merges $range)
+          if [ "$missing" -ne 0 ]; then
+            echo
+            echo "Sign off with 'git commit -s' (see CONTRIBUTING.md#contributor-terms)."
+            exit 1
+          fi
+          echo "every commit in $range is signed off"
