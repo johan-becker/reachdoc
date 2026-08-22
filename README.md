@@ -971,7 +971,9 @@ sudo pfctl -f /etc/pf.conf
 # else.
 ```
 
-Deciding which line is a command and which is a sentence matters more than it looks.
+Deciding which line is a command and which is a sentence matters more than it looks —
+every line of the carrier-grade NAT section above is advice rather than an instruction,
+and every one of them comes out commented.
 "Docker publishes to loopback when the host address is given explicitly" begins with the
 name of a program, so the test is a whitelist of first words — case-sensitive for shell
 binaries, and anything ending in a full stop is prose. Being wrong that way round leaves
