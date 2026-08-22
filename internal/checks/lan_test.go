@@ -75,6 +75,27 @@ func TestLANReachabilityTriesEveryAddressAndPassesOnAny(t *testing.T) {
 	}
 }
 
+// Step 4 dials this host's own addresses. Pointed at an IP literal that is not
+// this machine, both verdicts it can reach are about the wrong socket: a
+// failure blames a service on another machine for a port nothing here serves,
+// and a pass green-lights it because something unrelated is listening locally.
+func TestLANReachabilitySkipsATargetOnAnotherMachine(t *testing.T) {
+	env := testEnv(t, "http://198.51.100.7:9099")
+	env.Interfaces = lanInterfaces()
+	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("192.168.1.50")}
+	env.Dialer = &fake.Dialer{Outcomes: map[string]netprobe.DialOutcome{
+		"192.168.1.50:9099": netprobe.OutcomeRefused,
+	}}
+
+	got := runLANReachability(context.Background(), env)
+
+	wantStatus(t, got, StatusSkip)
+	wantMentions(t, got, "198.51.100.7", "somewhere else")
+	if attempts := env.Dialer.(*fake.Dialer).Attempts(); len(attempts) != 0 {
+		t.Errorf("attempts = %v, want no dial to this host's own addresses", attempts)
+	}
+}
+
 func TestLANReachabilitySkipsWithoutLANAddress(t *testing.T) {
 	env := testEnv(t, "http://media.example.com:8096")
 	env.Dialer = &fake.Dialer{}

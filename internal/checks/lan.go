@@ -17,6 +17,13 @@ func LANReachability() Check {
 
 func runLANReachability(ctx context.Context, env *Env) Result {
 	port := env.Target.Port
+	if local, known := targetIsThisHost(env); known && !local {
+		// Connecting to this host's own addresses on the target's port number
+		// measures whatever happens to run here, not the service being
+		// diagnosed, and either verdict would be about the wrong machine.
+		return skip(fmt.Sprintf("%s is somewhere else, so this host's own LAN addresses say nothing about it.", env.Target.Host)).
+			withDetail("Run reachdoc on the machine that serves the service for the steps that read local state.")
+	}
 	addrs := env.State.LANAddrs
 	if len(addrs) == 0 {
 		return skip("This host has no LAN address to connect to.")
