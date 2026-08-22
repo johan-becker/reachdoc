@@ -1,0 +1,98 @@
+name: Bug report
+description: reachdoc crashed, hung, or gave a diagnosis that was wrong
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A wrong diagnosis is the worst bug this tool can have, so those reports are
+        especially welcome.
+
+        **Do not report a security vulnerability here.** Email
+        [jo_becker@mailbox.org](mailto:jo_becker@mailbox.org) instead — see
+        [SECURITY.md](../blob/main/SECURITY.md).
+
+        Reports contain addresses. Redact whatever you do not want public; the
+        *classes* of the addresses (private, CGNAT, public) usually matter more than
+        the digits.
+
+  - type: input
+    id: version
+    attributes:
+      label: reachdoc version
+      description: Output of `reachdoc --version`.
+      placeholder: reachdoc 0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - FreeBSD / OpenBSD / NetBSD
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os_detail
+    attributes:
+      label: Distribution and version
+      placeholder: Debian 12 / macOS 15.5 / Windows 11 23H2
+    validations:
+      required: false
+
+  - type: textarea
+    id: command
+    attributes:
+      label: The command you ran
+      render: shell
+      placeholder: reachdoc https://media.example.com
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What was actually wrong with the service
+      description: >
+        For a wrong diagnosis: what turned out to be the real cause, and how you
+        found it. For a crash or a hang: what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Report output
+      description: >
+        `reachdoc --json <target>` if you can — it carries the per-check `facts` that
+        make a wrong verdict diagnosable. The plain report is fine too. Redact freely.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Anything unusual about the network
+      description: >
+        Docker or a VM, a VPN or overlay network (Tailscale, WireGuard, ZeroTier), a
+        reverse proxy, dual-stack or IPv6-only, CGNAT, more than one router.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I ran reachdoc on the host that serves the service.
+          required: false
+        - label: I searched the existing issues.
+          required: true

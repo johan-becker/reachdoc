@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/johan-becker/reachdoc/blob/main/SECURITY.md
+    about: Report privately by email to jo_becker@mailbox.org, never as a public issue.
+  - name: Question about a diagnosis
+    url: https://github.com/johan-becker/reachdoc/discussions
+    about: Unsure what a report means, or whether reachdoc can see your setup at all? Ask here.
