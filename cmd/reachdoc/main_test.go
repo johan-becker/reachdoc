@@ -788,7 +788,7 @@ func TestQuietPrintsTheVerdictAndNothingElse(t *testing.T) {
 	if !strings.Contains(got, "loopback") {
 		t.Errorf("the cause is missing: %q", got)
 	}
-	for _, unwanted := range []string{"MOST LIKELY CAUSE", "Not run", "reachdoc 0.1.0"} {
+	for _, unwanted := range []string{"MOST LIKELY CAUSE", "Not run", "reachdoc " + netprobe.Version} {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("--quiet leaked %q: %s", unwanted, got)
 		}

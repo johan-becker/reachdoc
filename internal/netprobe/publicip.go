@@ -15,7 +15,7 @@ import (
 // Version is reachdoc's version. It is reported by --version and sent as the
 // User-Agent to the few HTTP endpoints reachdoc talks to, so that an operator
 // reading their logs can tell what called them.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // UserAgent identifies reachdoc to those endpoints.
 const UserAgent = "reachdoc/" + Version + " (+https://github.com/johan-becker/reachdoc)"
