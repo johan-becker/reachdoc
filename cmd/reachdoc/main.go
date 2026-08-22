@@ -237,6 +237,7 @@ func parsePublicIPs(raw string) (v4, v6 netip.Addr, err error) {
 func newSystemEnv(opts *options) (*checks.Env, error) {
 	dialer := netprobe.NewSystemDialer()
 	commander := boundedCommander{Commander: netprobe.ExecCommander{}, timeout: netprobe.DefaultCommandTimeout}
+	httpClient := newHTTPClient(opts.timeout)
 
 	env := &checks.Env{
 		Target:         opts.parsedTarget,
@@ -247,14 +248,17 @@ func newSystemEnv(opts *options) (*checks.Env, error) {
 		GOOS:           runtime.GOOS,
 		Now:            time.Now,
 		Dialer:         dialer,
-		HTTP:           newHTTPClient(opts.timeout),
+		HTTP:           httpClient,
 		Interfaces:     netprobe.SystemInterfaces{},
 		Listeners:      netprobe.NewSystemListeners(commander),
-		Firewall:       netprobe.NewSystemFirewall(commander),
-		Gateways:       netprobe.NewSystemGateways(commander),
-		Egress:         netprobe.SystemEgress{},
-		TLS:            netprobe.NewSystemTLS(dialer, opts.timeout),
-		State:          checks.NewState(),
+		// The port mapper talks to the router on this LAN only, and only ever
+		// reads: it can discover a mapping, never create one.
+		PortMapper: netprobe.NewSystemPortMapper(httpClient, opts.timeout),
+		Firewall:   netprobe.NewSystemFirewall(commander),
+		Gateways:   netprobe.NewSystemGateways(commander),
+		Egress:     netprobe.SystemEgress{},
+		TLS:        netprobe.NewSystemTLS(dialer, opts.timeout),
+		State:      checks.NewState(),
 	}
 
 	primary, err := resolverFor(opts.resolver, opts.timeout)

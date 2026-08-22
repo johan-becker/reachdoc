@@ -47,6 +47,9 @@ func fakeEnv(mutate func(*checks.Env)) envFactory {
 			Dialer: &fake.Dialer{Outcomes: map[string]netprobe.DialOutcome{
 				"192.168.1.50:8096": netprobe.OutcomeConnected,
 				"192.168.1.1:80":    netprobe.OutcomeRefused,
+				// A router that hairpins: the line's own public address
+				// answers from inside the LAN as well as from outside.
+				"45.83.12.9:8096": netprobe.OutcomeConnected,
 			}},
 			Gateways: &fake.Gateways{List: []netprobe.Gateway{fake.Gateway("192.168.1.1", "enp3s0")}},
 			Egress:   &fake.Egress{V4: netip.MustParseAddr("192.168.1.50")},
@@ -371,6 +374,7 @@ func TestNewSystemEnvWiresEveryInterface(t *testing.T) {
 		"HTTP":            env.HTTP,
 		"Interfaces":      env.Interfaces,
 		"Listeners":       env.Listeners,
+		"PortMapper":      env.PortMapper,
 		"Firewall":        env.Firewall,
 		"Gateways":        env.Gateways,
 		"Egress":          env.Egress,

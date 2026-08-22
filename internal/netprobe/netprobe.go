@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"time"
 )
 
 // IPRecord is a single A or AAAA answer.
@@ -195,4 +196,77 @@ type Commander interface {
 	// Run returns combined output. A non-zero exit status is returned as an
 	// error along with whatever output was produced.
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+// PortMapService names an automatic port-mapping protocol. The values are
+// stable strings; they appear verbatim in --json output.
+type PortMapService string
+
+const (
+	// PortMapUPnP is UPnP IGD, which almost every consumer router speaks and
+	// which is the only one of the three that can list existing mappings.
+	PortMapUPnP PortMapService = "upnp"
+	// PortMapNATPMP is NAT-PMP (RFC 6886), Apple's protocol.
+	PortMapNATPMP PortMapService = "nat-pmp"
+	// PortMapPCP is PCP (RFC 6887), NAT-PMP's successor.
+	PortMapPCP PortMapService = "pcp"
+)
+
+// PortMapping is one forwarding entry a router holds.
+type PortMapping struct {
+	Protocol     string // "TCP" or "UDP", as the router spells it
+	ExternalPort int
+	InternalPort int
+	InternalAddr netip.Addr
+	Description  string
+	Lifetime     time.Duration // 0 when the mapping is permanent or unreported
+	Enabled      bool
+}
+
+// PortMapSupport is what one automatic-mapping protocol answered.
+//
+// Available says the router speaks the protocol. Refused says it speaks it and
+// has it turned off, which is a different conversation with a different fix.
+type PortMapSupport struct {
+	Service    PortMapService
+	Available  bool
+	Refused    bool
+	Router     string // the address or description URL that answered
+	ExternalIP netip.Addr
+	// Mapping is the entry for the port that was asked about, when the
+	// protocol can report one.
+	Mapping *PortMapping
+	// Mappings is the router's whole forwarding table, where it can be read.
+	Mappings []PortMapping
+	// TableReadable is false when the protocol answered but cannot enumerate
+	// mappings at all, which is true of NAT-PMP and PCP by design.
+	TableReadable bool
+	Notes         []string
+	Err           string
+}
+
+// PortMapper asks the local router whether it offers automatic port mapping,
+// and whether a mapping for one port already exists.
+//
+// Every operation behind this interface is read-only. reachdoc never creates,
+// renews or deletes a mapping: it is a diagnostic, and a tool that quietly
+// opens a port on someone's router is not one.
+type PortMapper interface {
+	Discover(ctx context.Context, gateways []Gateway, port int, proto string) ([]PortMapSupport, error)
+}
+
+// Datagram is one UDP reply, with the address it came from.
+type Datagram struct {
+	From netip.AddrPort
+	Data []byte
+}
+
+// PacketExchanger sends one datagram and collects the replies that arrive
+// before the deadline.
+//
+// It exists so that NAT-PMP, PCP and SSDP can be exercised against recorded
+// bytes: the codecs are pure functions, and this is the only part that needs a
+// socket.
+type PacketExchanger interface {
+	Exchange(ctx context.Context, network, addr string, payload []byte, maxReplies int) ([]Datagram, error)
 }

@@ -164,6 +164,7 @@ type Env struct {
 	HTTP            netprobe.HTTPDoer
 	Interfaces      netprobe.InterfaceLister
 	Listeners       netprobe.ListenerLister
+	PortMapper      netprobe.PortMapper
 	Firewall        netprobe.FirewallInspector
 	Gateways        netprobe.GatewayFinder
 	Egress          netprobe.EgressAddrer
@@ -204,6 +205,11 @@ type State struct {
 
 	// Filled in by the default gateway check.
 	Gateways []netprobe.Gateway
+
+	// Filled in by the external reachability check, so that later steps can
+	// tell "the port is shut" apart from "the port is open and the LAN cannot
+	// reach it", which are opposite diagnoses.
+	ExternalPort netprobe.Tristate
 
 	// Filled in by the DNS check.
 	DNSA    []netprobe.IPRecord

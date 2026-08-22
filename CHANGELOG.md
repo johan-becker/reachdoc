@@ -9,6 +9,25 @@ the release: fields are added, never removed or repurposed, without incrementing
 
 ## [Unreleased]
 
+### Added
+
+- **Automatic port mapping discovery (step 7).** reachdoc asks the router over UPnP IGD,
+  NAT-PMP (RFC 6886) and PCP (RFC 6887) whether it already forwards the port — and, where
+  UPnP answers, *to which machine*. A mapping that points at the host that took over the
+  DHCP lease is reported as such, as is a router that speaks the protocol and holds no
+  mapping for the port, and one that has the feature switched off. Every operation is
+  read-only: `GetExternalIPAddress` and `GetSpecificPortMappingEntry`, NAT-PMP's
+  external-address request and PCP's `ANNOUNCE` with a zero lifetime. A test inspects
+  every datagram and every SOAPAction that leaves the process, because a mapping request
+  differs from an address request by two bytes.
+- **Hairpin NAT detection (step 10).** The "works from my phone on mobile data, fails from
+  my laptop at home" case: a router that will not turn a packet around from its own
+  inside to its own public address. When the external prober has already reached the
+  port, the diagnosis is exact — the forward is correct, do not touch it — and the fix is
+  a split-horizon answer for the LAN. Without that outside opinion the two possible
+  causes are indistinguishable from inside the network, and the check says so. It never
+  fails the chain: a missing hairpin stops no visitor.
+
 ### Fixed
 
 - **Firewall rulesets are read the way the kernel evaluates them.** `iptables` and
