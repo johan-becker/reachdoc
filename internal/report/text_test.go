@@ -195,3 +195,41 @@ func TestWriteTextKeepsItsOwnColour(t *testing.T) {
 		t.Error("coloured output lost its ANSI codes")
 	}
 }
+
+func TestWriteExplanationReflowsToTheWidth(t *testing.T) {
+	e := checks.Explanation{
+		ID:    "path_mtu",
+		Title: "Path MTU and MSS",
+		Text:  "One paragraph that is stored with its own hard line breaks\nat about ninety-five columns.\n\nAnd a second one.",
+	}
+	var out strings.Builder
+	if err := WriteExplanation(&out, e, Options{Width: 40}); err != nil {
+		t.Fatalf("WriteExplanation: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "Path MTU and MSS") || !strings.Contains(got, "(path_mtu)") {
+		t.Errorf("the heading is missing:\n%s", got)
+	}
+	if !strings.Contains(got, "And a second one.") {
+		t.Errorf("a paragraph went missing:\n%s", got)
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if len(line) > 40 {
+			t.Errorf("line is %d columns, want no more than 40: %q", len(line), line)
+		}
+	}
+	if !strings.Contains(got, "\n\n") {
+		t.Error("the paragraph break did not survive")
+	}
+}
+
+func TestWriteExplanationSanitisesWhatItPrints(t *testing.T) {
+	e := checks.Explanation{ID: "x", Title: "A\033[31mtitle", Text: "body"}
+	var out strings.Builder
+	if err := WriteExplanation(&out, e, Options{Width: 60}); err != nil {
+		t.Fatalf("WriteExplanation: %v", err)
+	}
+	if strings.Contains(out.String(), "\033[31m") {
+		t.Errorf("a control sequence reached the terminal: %q", out.String())
+	}
+}

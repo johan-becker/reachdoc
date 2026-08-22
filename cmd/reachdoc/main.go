@@ -54,12 +54,14 @@ type options struct {
 	preset          string
 	presetFile      string
 	listPresets     bool
+	explain         string
 	showVersion     bool
 
 	parsedTarget checks.Target
 	proxyTable   *netprobe.ProxyTable
 	presets      *checks.PresetSet
 	presetDef    *checks.Preset
+	explanation  checks.Explanation
 }
 
 func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
@@ -78,6 +80,13 @@ func run(args []string, stdout, stderr io.Writer, newEnv envFactory) int {
 	}
 	if opts.listPresets {
 		writePresets(stdout, opts.presets)
+		return report.ExitOK
+	}
+	if opts.explain != "" {
+		if err := report.WriteExplanation(stdout, opts.explanation, report.Options{Color: useColor(opts.color, stdout)}); err != nil {
+			fmt.Fprintf(stderr, "reachdoc: %v\n", err)
+			return report.ExitFail
+		}
 		return report.ExitOK
 	}
 
@@ -170,6 +179,7 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&opts.preset, "preset", "", "the `service` being diagnosed: its default port, and the failures peculiar to it")
 	fs.StringVar(&opts.presetFile, "preset-file", "", "JSON `file` of your own service presets, which override the built-in ones by name")
 	fs.BoolVar(&opts.listPresets, "list-presets", false, "print the known service presets and exit")
+	fs.StringVar(&opts.explain, "explain", "", "explain what one `check` means and why it matters, then exit (e.g. --explain path_mtu)")
 	fs.BoolVar(&opts.showVersion, "version", false, "print the version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -193,6 +203,14 @@ func parseArgs(args []string, stderr io.Writer) (*options, error) {
 		}
 	}
 	if opts.listPresets {
+		return opts, nil
+	}
+	if opts.explain != "" {
+		var ok bool
+		if opts.explanation, ok = checks.Explain(opts.explain); !ok {
+			return nil, fmt.Errorf("--explain %q is not a check reachdoc runs; the ones it does are %s",
+				opts.explain, strings.Join(checks.ExplainIDs(), ", "))
+		}
 		return opts, nil
 	}
 
