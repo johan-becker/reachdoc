@@ -274,3 +274,30 @@ func wrap(text string, width int) []string {
 	}
 	return lines
 }
+
+// WriteExplanation renders the long form of one check: what it establishes,
+// why the failure it looks for is hard to see, and what a pass does not prove.
+//
+// The paragraphs are re-flowed to the requested width rather than printed as
+// they are stored, so that --explain reads the same in an 80-column terminal
+// as in a wide one.
+func WriteExplanation(w io.Writer, e checks.Explanation, opts Options) error {
+	width := opts.Width
+	if width <= 0 {
+		width = defaultWidth
+	}
+	b := &strings.Builder{}
+	p := printer{b: b, color: opts.Color, width: width}
+
+	p.line(p.paint(ansiBold, clean(e.Title)) + p.paint(ansiGrey, "  ("+clean(e.ID)+")"))
+	p.line(p.paint(ansiGrey, strings.Repeat("-", width)))
+	for _, paragraph := range strings.Split(e.Text, "\n\n") {
+		p.line("")
+		for _, chunk := range wrap(strings.Join(strings.Fields(paragraph), " "), width) {
+			p.line(chunk)
+		}
+	}
+
+	_, err := io.WriteString(w, b.String())
+	return err
+}

@@ -394,6 +394,9 @@ steps skipped. Pass a URL to be explicit.
 | `--port PORT` | from the target | TCP port to diagnose, overriding any port in the target |
 | `--timeout BUDGET` | `5s` | budget for each individual network operation |
 | `--json` | off | write the report as JSON with a stable schema |
+| `--fix-script` | off | print the remediation as a commented shell script instead of the report |
+| `--watch INTERVAL` | off | re-run on an interval and print only the transitions (minimum 5s) |
+| `--explain CHECK` | | print the long form of one check and exit |
 | `--verbose` | off | show the supporting detail of checks that passed too |
 | `--continue` | off | run every check instead of stopping at the first failure |
 | `--external` | off | ask an external prober to connect from outside; needs `--external-prober` |
@@ -518,6 +521,116 @@ $ reachdoc --json ... | jq '.results[8].facts'
 
 `status` is one of `pass`, `warn`, `fail`, `skip`, `blocked`. A blocked result also
 carries `blocked_by` with the id of the check that stopped the chain.
+
+## 7.1 Three ways to use the diagnosis
+
+### `--fix-script`
+
+The report already contains the exact `ufw`, `firewall-cmd`, `nft`, `pfctl` and `netsh`
+invocations for the firewall this host actually runs. `--fix-script` collects them into a
+commented script for the detected OS — POSIX `sh` everywhere, PowerShell on Windows —
+with the summary of each failing step above its commands.
+
+**reachdoc does not execute a line of it, and will not.** Printing instead of applying is
+the whole safety model. Every command in that file changes something, and a diagnostic
+that applied its own conclusions would eventually apply a wrong one to somebody's
+production host at two in the morning. Read it, then run it yourself.
+
+```console
+$ reachdoc --fix-script --wan-ip 100.72.4.9 --public-ip 203.0.113.10 --compare-resolver=off http://192.168.1.25:8096
+#!/bin/sh
+# reachdoc 0.1.0 -- remediation for http://192.168.1.25:8096/
+# Generated from the run started at 2026-08-22T15:55:13Z.
+#
+# reachdoc did not run any of this, and will not. It is a diagnostic: it reads state and
+# never changes it. Printing the remediation instead of applying it is deliberate, and
+# it is the only reason this is safe to generate at all.
+#
+# Read every line before you run it. These commands change firewall rules, router
+# configuration and service settings; several need root; and a command that fixes one
+# host can lock you out of another.
+#
+# Lines beginning with the comment character are reachdoc's own advice, kept in place so
+# this script explains itself. Everything else is a command, exactly as reachdoc would
+# have printed it in the report.
+
+set -eu
+
+PORT='8096'
+HOST='192.168.1.25'
+
+# ==========================================================================
+# 1. Local firewall  [WARN]
+# The local firewall state for port 8096 could not be established with certainty.
+# ==========================================================================
+
+# Re-run with sudo for a definite answer, or check the rule list by hand using the
+# commands below.
+
+# Add to /etc/pf.conf: pass in proto tcp from any to any port 8096
+
+sudo pfctl -f /etc/pf.conf
+```
+
+Deciding which line is a command and which is a sentence matters more than it looks.
+"Docker publishes to loopback when the host address is given explicitly" begins with the
+name of a program, so the test is a whitelist of first words — case-sensitive for shell
+binaries, and anything ending in a full stop is prose. Being wrong that way round leaves
+a command commented out; being wrong the other way round runs a sentence. A generated
+script is checked with `sh -n` in the test suite, because the point of a script rather
+than a list is that it can be run once it has been read.
+
+### `--watch INTERVAL`
+
+A single run cannot diagnose an intermittent problem. A link that flaps, a DHCP lease
+that moves at four in the morning, a firewall rule some other tool rewrites, an ISP that
+drops the session nightly — running reachdoc by hand catches those only by luck.
+
+`--watch` re-runs the whole chain on an interval and prints **only what changed**. The
+baseline goes out once; after that, one line per check whose status actually moved. A
+quiet screen is itself the finding.
+
+```console
+$ reachdoc --watch 5s --color=never --public-ip 203.0.113.10 --compare-resolver=off http://127.0.0.1:8096
+reachdoc 0.1.0  watching http://127.0.0.1:8096/ every 5s. Only changes are printed.
+17:54:42  baseline         fail             18 checks, 1 failed, 17 not run
+17:55:01  local_listener   fail -> pass     Port 8096 is listening on all interfaces.
+17:55:01  verdict          fail -> warn     The local firewall state for port 8096 could not be established with certainty.
+^C
+17:55:01  stopped after 3 runs and 2 transitions.
+```
+
+That is a real transcript: the service was started between the first run and the third.
+A check that becomes *blocked* is deliberately not a transition — the check before it
+failed, that failure is already on the line above, and sixteen `pass -> blocked` lines
+would bury it. The minimum interval is 5 seconds, because comparing a run against one
+that has not finished reports the interval rather than the network.
+
+### `--explain CHECK`
+
+The report has room for one sentence and a numbered fix. `--explain` is the rest: what
+the step establishes, why the failure it looks for is hard to see from the inside, and
+what a pass does not prove.
+
+```console
+$ reachdoc --explain path_mtu
+Path MTU and MSS  (path_mtu)
+------------------------------------------------------------------------------------------------
+
+This is the failure that does not look like a network failure at all. TCP connects, the
+handshake completes, small responses arrive, and anything larger than one segment stops
+dead. A photo will not load. A file download stalls at zero. A page with a long list spins
+forever. Every diagnostic reports the service as up, because by every measure they take it
+is.
+
+The mechanism: some link on the path carries smaller packets than the sender assumes. PPPoE,
+the usual DSL encapsulation, carries 1492 rather than 1500. A WireGuard tunnel carries 1420.
+...
+```
+
+Every check in the chain has one, and a test fails the build if a check is added without
+it. The ids are the ones in `--json`: `reachdoc --explain nat`, `--explain hairpin_nat`,
+`--explain proxied_dns`.
 
 ## 8. What leaves your machine
 

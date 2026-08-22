@@ -662,3 +662,106 @@ func TestPresetAdviceReachesTheVerdictOnAHealthyHost(t *testing.T) {
 		}
 	}
 }
+
+func TestExplainPrintsTheLongFormAndExitsZero(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--explain=path_mtu"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitOK {
+		t.Fatalf("exit = %d, want %d: %s", code, report.ExitOK, errOut.String())
+	}
+	// The rendered text is wrapped to the terminal, so assert on the words.
+	flowed := strings.Join(strings.Fields(out.String()), " ")
+	for _, want := range []string{"Path MTU and MSS", "(path_mtu)", "1492", "fragmentation needed"} {
+		if !strings.Contains(flowed, want) {
+			t.Errorf("the explanation does not contain %q\n---\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "MOST LIKELY CAUSE") {
+		t.Error("--explain must not run the chain")
+	}
+}
+
+func TestExplainNeedsNoTarget(t *testing.T) {
+	var errOut strings.Builder
+	if _, err := parseArgs([]string{"--explain=nat"}, &errOut); err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+}
+
+func TestExplainAnUnknownCheckListsTheRealOnes(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--explain=mtu"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitUsage {
+		t.Fatalf("exit = %d, want %d", code, report.ExitUsage)
+	}
+	for _, want := range []string{"path_mtu", "local_listener", "hairpin_nat"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("stderr does not name %q: %s", want, errOut.String())
+		}
+	}
+}
+
+func TestExplainEveryCheckRenders(t *testing.T) {
+	for _, id := range checks.ExplainIDs() {
+		t.Run(id, func(t *testing.T) {
+			var out, errOut strings.Builder
+			if code := run([]string{"--explain=" + id}, &out, &errOut, fakeEnv(nil)); code != report.ExitOK {
+				t.Fatalf("exit = %d: %s", code, errOut.String())
+			}
+			if out.Len() < 400 {
+				t.Errorf("the explanation of %q rendered %d bytes", id, out.Len())
+			}
+		})
+	}
+}
+
+func TestFixScriptPrintsAScriptRatherThanAReport(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--fix-script", "http://media.example.com:8096"}, &out, &errOut,
+		fakeEnv(func(env *checks.Env) {
+			env.Firewall = &fake.Firewall{List: []netprobe.FirewallStatus{{
+				Tool: "ufw", Present: true, Active: netprobe.Yes, PortAllowed: netprobe.No,
+				DefaultInboundDeny: netprobe.Yes,
+				Summary:            "ufw is active and has no rule for 8096/tcp.",
+			}}}
+		}))
+
+	if code != report.ExitFail {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitFail, out.String())
+	}
+	got := out.String()
+	if !strings.HasPrefix(got, "#!/bin/sh\n") {
+		t.Fatalf("no shebang:\n%s", got)
+	}
+	if strings.Contains(got, "MOST LIKELY CAUSE") {
+		t.Errorf("the human report leaked into the script:\n%s", got)
+	}
+	if !strings.Contains(got, "sudo ufw allow 8096/tcp") {
+		t.Errorf("the remediation command is missing:\n%s", got)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(got), " "), "reachdoc did not run any of this") {
+		t.Errorf("the safety statement is missing:\n%s", got)
+	}
+}
+
+func TestFixScriptAndJSONTogetherIsAUsageError(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--json", "--fix-script", "media.example.com"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitUsage {
+		t.Fatalf("exit = %d, want %d", code, report.ExitUsage)
+	}
+	if !strings.Contains(errOut.String(), "pick one") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+func TestFixScriptOnAHealthyHostIsEmptyOnPurpose(t *testing.T) {
+	var out, errOut strings.Builder
+	code := run([]string{"--fix-script", "http://media.example.com:8096"}, &out, &errOut, fakeEnv(nil))
+	if code != report.ExitOK {
+		t.Fatalf("exit = %d, want %d\n%s", code, report.ExitOK, out.String())
+	}
+	if !strings.Contains(out.String(), "found nothing that needs a command") {
+		t.Errorf("an empty script has to say why:\n%s", out.String())
+	}
+}
