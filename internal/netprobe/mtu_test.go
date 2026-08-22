@@ -250,3 +250,141 @@ func (c *commandTable) Run(_ context.Context, name string, args ...string) ([]by
 	}
 	return []byte(out), nil
 }
+
+// A host with an ordinary LAN adapter and a WireGuard tunnel that is merely
+// up. The tunnel carries the smallest MTU on the machine and none of the
+// traffic to the internet.
+const netshRoutes = `
+Publish  Type      Met  Prefix                    Idx  Gateway/Interface Name
+-------  --------  ---  ------------------------  ---  ------------------------
+No       Manual    0    0.0.0.0/0                  12  192.168.1.1
+No       Manual    256  10.7.0.0/24                31  WireGuard Tunnel
+No       Manual    256  127.0.0.0/8                 1  Loopback Pseudo-Interface 1
+No       Manual    256  192.168.1.0/24             12  Ethernet
+`
+
+const netshInterfaces = `
+Idx     Met         MTU          State                Name
+---  ----------  ----------  ------------  ---------------------------
+  1          75  4294967295  connected     Loopback Pseudo-Interface 1
+ 12          25        1500  connected     Ethernet
+ 31           5        1420  connected     WireGuard Tunnel
+`
+
+func TestParseNetshRoutes(t *testing.T) {
+	got := ParseNetshRoutes(netshRoutes)
+	if len(got) != 4 {
+		t.Fatalf("read %d routes, want 4: %+v", len(got), got)
+	}
+	if got[0].Prefix.String() != "0.0.0.0/0" || got[0].Index != 12 || got[0].Metric != 0 {
+		t.Errorf("default route = %+v, want 0.0.0.0/0 on interface 12 at metric 0", got[0])
+	}
+	if got[3].Prefix.String() != "192.168.1.0/24" || got[3].Index != 12 {
+		t.Errorf("LAN route = %+v", got[3])
+	}
+}
+
+func TestBestNetshRouteTakesTheLongestPrefix(t *testing.T) {
+	routes := ParseNetshRoutes(netshRoutes)
+
+	internet, ok := BestNetshRoute(routes, netip.MustParseAddr("192.0.2.1"))
+	if !ok || internet.Index != 12 {
+		t.Errorf("route to the internet = %+v (found %v), want the default route's interface 12", internet, ok)
+	}
+	tunnel, ok := BestNetshRoute(routes, netip.MustParseAddr("10.7.0.9"))
+	if !ok || tunnel.Index != 31 {
+		t.Errorf("route into the tunnel = %+v, want interface 31", tunnel)
+	}
+	if _, ok := BestNetshRoute(nil, netip.MustParseAddr("192.0.2.1")); ok {
+		t.Error("an empty route table matches nothing")
+	}
+}
+
+func TestBestNetshRoutePrefersTheLowerMetric(t *testing.T) {
+	routes := []NetshRoute{
+		{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Metric: 100, Index: 7},
+		{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Metric: 25, Index: 12},
+	}
+	got, ok := BestNetshRoute(routes, netip.MustParseAddr("192.0.2.1"))
+	if !ok || got.Index != 12 {
+		t.Errorf("route = %+v, want the metric 25 default route", got)
+	}
+}
+
+func TestParseNetshInterfaces(t *testing.T) {
+	got := ParseNetshInterfaces(netshInterfaces)
+	if len(got) != 3 {
+		t.Fatalf("read %d interfaces, want 3: %+v", len(got), got)
+	}
+	if got[12].Name != "Ethernet" || got[12].MTU != 1500 {
+		t.Errorf("interface 12 = %+v, want Ethernet at 1500", got[12])
+	}
+	if got[31].Name != "WireGuard Tunnel" || got[31].MTU != 1420 {
+		t.Errorf("interface 31 = %+v, want the name read to the end of the line", got[31])
+	}
+}
+
+// The reading used to be "the smallest MTU anywhere on this host", so a
+// WireGuard adapter that carries none of the traffic to the internet was
+// reported as the path to it -- and, being below the interface MTU, as a
+// cached path MTU discovery that never happened.
+func TestSystemPathMTUOnWindowsFollowsTheRoute(t *testing.T) {
+	cmd := &commandTable{
+		paths: map[string]string{"netsh": `C:\Windows\System32\netsh.exe`},
+		outputs: map[string]string{
+			"netsh interface ipv4 show route":      netshRoutes,
+			"netsh interface ipv4 show interfaces": netshInterfaces,
+		},
+	}
+	reader := &SystemPathMTU{Cmd: cmd, GOOS: "windows"}
+
+	got, err := reader.Read(context.Background(), netip.MustParseAddr("192.0.2.1"))
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if got.Interface != "Ethernet" || got.LinkMTU != 1500 {
+		t.Errorf("reading = %+v, want the egress adapter Ethernet at 1500", got)
+	}
+	if got.RouteMTU != 0 {
+		t.Errorf("route MTU = %d, want 0: netsh reports no cached path MTU at all, and a number here reads as one", got.RouteMTU)
+	}
+	if !strings.Contains(got.Source, "show route") {
+		t.Errorf("source = %q, want the command it actually came from", got.Source)
+	}
+}
+
+func TestSystemPathMTUOnWindowsUsesTheIPv6Table(t *testing.T) {
+	cmd := &commandTable{
+		paths: map[string]string{"netsh": `C:\Windows\System32\netsh.exe`},
+		outputs: map[string]string{
+			"netsh interface ipv6 show route":      "No  Manual  0  ::/0  12  fe80::1\n",
+			"netsh interface ipv6 show interfaces": netshInterfaces,
+		},
+	}
+	reader := &SystemPathMTU{Cmd: cmd, GOOS: "windows"}
+
+	got, err := reader.Read(context.Background(), netip.MustParseAddr("2606:4700:4700::1111"))
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if got.Interface != "Ethernet" {
+		t.Errorf("reading = %+v, want the IPv6 default route's adapter", got)
+	}
+}
+
+// A route table that names no interface reachdoc can look up is not a reason
+// to report a number from somewhere else.
+func TestSystemPathMTUOnWindowsWithoutAMatchingRoute(t *testing.T) {
+	cmd := &commandTable{
+		paths: map[string]string{"netsh": `C:\Windows\System32\netsh.exe`},
+		outputs: map[string]string{
+			"netsh interface ipv4 show route":      "No  Manual  256  10.7.0.0/24  31  WireGuard Tunnel\n",
+			"netsh interface ipv4 show interfaces": netshInterfaces,
+		},
+	}
+	reader := &SystemPathMTU{Cmd: cmd, GOOS: "windows"}
+
+	if _, err := reader.Read(context.Background(), netip.MustParseAddr("192.0.2.1")); err == nil {
+		t.Fatal("no route to the destination has to be reported as one, not filled in from the tunnel")
+	}
+}

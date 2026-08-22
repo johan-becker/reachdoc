@@ -18,6 +18,14 @@ type MTUReading struct {
 	// is the interface MTU until path MTU discovery lowers it. 0 means the
 	// routing table reported none.
 	RouteMTU int
+	// LinkMTU is the MTU of the interface the route leaves by, where the
+	// platform reports that but holds no route MTU of its own -- Windows.
+	//
+	// It is deliberately not RouteMTU. A link MTU read as a route MTU below
+	// the interface MTU reads as a cached path MTU discovery, which is a claim
+	// that something upstream rejected a full-size packet, and no such thing
+	// happened.
+	LinkMTU int
 	// Source names the command the reading came from, for the report.
 	Source string
 }
@@ -80,12 +88,37 @@ func (s *SystemPathMTU) Read(ctx context.Context, addr netip.Addr) (MTUReading, 
 		if addr.Is6() {
 			family = "ipv6"
 		}
-		out, err := s.run(ctx, "netsh", "interface", family, "show", "subinterfaces")
+		// Resolve the route to the destination and report that adapter's own
+		// MTU. Windows offers no cached path MTU anywhere in netsh, so
+		// RouteMTU stays 0 rather than being filled with a link MTU that the
+		// check would then read as evidence of a discovery that never
+		// happened.
+		routes, err := s.run(ctx, "netsh", "interface", family, "show", "route")
 		if err != nil {
 			return MTUReading{}, err
 		}
-		name, mtu := SmallestSubinterfaceMTU(ParseNetshSubinterfaces(out))
-		return MTUReading{Interface: name, RouteMTU: mtu, Source: "netsh interface " + family + " show subinterfaces"}, nil
+		route, ok := BestNetshRoute(ParseNetshRoutes(routes), addr)
+		if !ok {
+			return MTUReading{}, ErrNotSupported
+		}
+		list, err := s.run(ctx, "netsh", "interface", family, "show", "interfaces")
+		if err != nil {
+			return MTUReading{}, err
+		}
+		ifc, ok := ParseNetshInterfaces(list)[route.Index]
+		if !ok {
+			return MTUReading{}, ErrNotSupported
+		}
+		mtu := ifc.MTU
+		if mtu > MaxPlausibleMTU {
+			// Windows reports the loopback pseudo-interface as 4294967295.
+			mtu = 0
+		}
+		return MTUReading{
+			Interface: ifc.Name,
+			LinkMTU:   mtu,
+			Source:    "netsh interface " + family + " show route",
+		}, nil
 	default:
 		return MTUReading{}, ErrNotSupported
 	}
@@ -208,10 +241,113 @@ func ParseNetshSubinterfaces(text string) map[string]int {
 	return out
 }
 
-// SmallestSubinterfaceMTU picks the interface most likely to carry traffic off
-// the machine: the smallest real MTU. Windows reports the loopback
-// pseudo-interface with an MTU of 4294967295, which is excluded along with
-// anything else above the jumbo-frame ceiling.
+// NetshRoute is one row of "netsh interface ipv4 show route", which is how the
+// egress interface for a destination is found on Windows:
+//
+//	Publish  Type      Met  Prefix                Idx  Gateway/Interface Name
+//	-------  --------  ---  --------------------  ---  ----------------------
+//	No       Manual    0    0.0.0.0/0             12   192.168.1.1
+type NetshRoute struct {
+	Prefix netip.Prefix
+	Metric int
+	Index  int
+}
+
+// ParseNetshRoutes reads the route table out of "netsh interface ipvX show
+// route".
+//
+// The columns are read positionally around the prefix rather than by header
+// name, because the headings are translated on a localised Windows and the
+// prefix is the one field that is recognisable in any language.
+func ParseNetshRoutes(text string) []NetshRoute {
+	var out []NetshRoute
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		for i, f := range fields {
+			prefix, err := netip.ParsePrefix(f)
+			if err != nil || i == 0 || i+1 >= len(fields) {
+				continue
+			}
+			metric, err1 := strconv.Atoi(fields[i-1])
+			index, err2 := strconv.Atoi(fields[i+1])
+			if err1 != nil || err2 != nil {
+				continue
+			}
+			out = append(out, NetshRoute{Prefix: prefix.Masked(), Metric: metric, Index: index})
+			break
+		}
+	}
+	return out
+}
+
+// BestNetshRoute picks the route a packet to addr would take: the longest
+// prefix that contains it, and among equals the lowest metric.
+//
+// That is what the routing table does, and it is the whole point of asking:
+// "the smallest MTU on this host" is a different question with a different
+// answer, and on any machine running WireGuard or Tailscale the two disagree.
+func BestNetshRoute(routes []NetshRoute, addr netip.Addr) (NetshRoute, bool) {
+	var best NetshRoute
+	found := false
+	for _, r := range routes {
+		if !r.Prefix.Contains(addr) {
+			continue
+		}
+		switch {
+		case !found,
+			r.Prefix.Bits() > best.Prefix.Bits(),
+			r.Prefix.Bits() == best.Prefix.Bits() && r.Metric < best.Metric:
+			best, found = r, true
+		}
+	}
+	return best, found
+}
+
+// NetshInterface is one row of "netsh interface ipvX show interfaces":
+//
+//	Idx     Met         MTU          State                Name
+//	---  ----------  ----------  ------------  -------------------------
+//	 12          25        1500  connected     Ethernet
+type NetshInterface struct {
+	Index int
+	MTU   int
+	State string
+	Name  string
+}
+
+// ParseNetshInterfaces indexes the adapters by the interface index the route
+// table names them with.
+func ParseNetshInterfaces(text string) map[int]NetshInterface {
+	out := map[int]NetshInterface{}
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 5 {
+			continue
+		}
+		index, err1 := strconv.Atoi(fields[0])
+		mtu, err3 := strconv.Atoi(fields[2])
+		if _, err2 := strconv.Atoi(fields[1]); err1 != nil || err2 != nil || err3 != nil {
+			continue
+		}
+		out[index] = NetshInterface{
+			Index: index,
+			MTU:   mtu,
+			State: fields[3],
+			Name:  strings.Join(fields[4:], " "),
+		}
+	}
+	return out
+}
+
+// SmallestSubinterfaceMTU picks the smallest real MTU on the host. Windows
+// reports the loopback pseudo-interface with an MTU of 4294967295, which is
+// excluded along with anything else above the jumbo-frame ceiling.
+//
+// It answers "what is the smallest MTU on this machine", which is not the
+// same question as "how big may a packet to this destination be" and must not
+// be reported as the answer to it: any tunnel adapter that is merely up --
+// WireGuard at 1420, Tailscale at 1280, a Hyper-V switch -- wins over the real
+// egress. Read uses the route table for that.
 func SmallestSubinterfaceMTU(mtus map[string]int) (name string, mtu int) {
 	for candidate, value := range mtus {
 		if value <= 0 || value > MaxPlausibleMTU {

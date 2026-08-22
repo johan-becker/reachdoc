@@ -40,6 +40,12 @@ func runPathMTU(ctx context.Context, env *Env) Result {
 
 	reading := readRouteMTU(ctx, env)
 	iface, ifaceMTU := egressInterface(env, reading.Interface)
+	if ifaceMTU == 0 && reading.LinkMTU > 0 {
+		// The platform named the egress link's own MTU and this host's
+		// interface list does not spell the adapter the same way. It is still
+		// a link MTU, so it goes where a link MTU goes.
+		ifaceMTU = reading.LinkMTU
+	}
 	if ifaceMTU == 0 && reading.RouteMTU == 0 {
 		return skip("The size of a packet on the way out of this host could not be read on this platform.")
 	}
