@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"fmt"
@@ -220,11 +221,24 @@ func verifyChain(leaf *x509.Certificate, chain []*x509.Certificate, env *Env, no
 	return err
 }
 
+// isSelfSigned reports whether a certificate signed itself.
+//
+// It deliberately does not use CheckSignatureFrom, which first requires the
+// signer to be a CA -- BasicConstraintsValid with IsCA, plus KeyUsageCertSign.
+// A self-signed *server* certificate is not a CA and does not have that key
+// usage, which is exactly the shape Go's generate_cert.go, node-forge and most
+// appliance defaults produce, so CheckSignatureFrom rejects the very
+// certificates this function exists to recognise. Checking the signature
+// directly skips that gate.
 func isSelfSigned(cert *x509.Certificate) bool {
 	if cert.Subject.String() != cert.Issuer.String() {
 		return false
 	}
-	return cert.CheckSignatureFrom(cert) == nil
+	if len(cert.AuthorityKeyId) > 0 && len(cert.SubjectKeyId) > 0 &&
+		!bytes.Equal(cert.AuthorityKeyId, cert.SubjectKeyId) {
+		return false
+	}
+	return cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil
 }
 
 // hostForVerification is the name the certificate has to cover. For an IP

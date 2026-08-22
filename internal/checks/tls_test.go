@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,13 +119,38 @@ func TestTLSWrongHostCertificateFails(t *testing.T) {
 }
 
 func TestTLSSelfSignedCertificateFails(t *testing.T) {
-	leaf := selfSigned(t, certSpec{commonName: "media.example.com", dnsNames: []string{"media.example.com"}})
-	env := tlsEnv(t, nil, leaf)
+	// Both shapes of self-signed certificate have to be recognised: the one
+	// that marks itself a CA, and the ordinary end-entity certificate a
+	// service generates on first start, which does not.
+	for _, tc := range []struct {
+		name string
+		leaf bool
+	}{
+		{"self-signed CA", false},
+		{"self-signed end-entity certificate", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leaf := selfSigned(t, certSpec{
+				commonName: "media.example.com",
+				dnsNames:   []string{"media.example.com"},
+				leaf:       tc.leaf,
+			})
+			env := tlsEnv(t, nil, leaf)
 
-	got := runTLS(context.Background(), env)
+			got := runTLS(context.Background(), env)
 
-	wantStatus(t, got, StatusFail)
-	wantMentions(t, got, "self-signed", "certbot", "dns-01", "caddy")
+			wantStatus(t, got, StatusFail)
+			wantMentions(t, got, "self-signed", "certbot", "dns-01", "caddy")
+			// The wrong diagnosis here is "the intermediate is missing", whose
+			// fix -- serve fullchain.pem -- cannot work for a certificate that
+			// has no issuer above it.
+			for _, d := range append(append([]string{got.Summary}, got.Detail...), got.Fix...) {
+				if strings.Contains(d, "fullchain") {
+					t.Errorf("result suggests serving a full chain: %q", d)
+				}
+			}
+		})
+	}
 }
 
 func TestTLSMissingIntermediateFails(t *testing.T) {
