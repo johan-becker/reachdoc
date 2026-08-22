@@ -7,11 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). T
 `--json` document carries its own `schema_version`, which is versioned separately from
 the release: fields are added, never removed or repurposed, without incrementing it.
 
-## [Unreleased]
+## [0.2.0] - 2026-08-22
+
+The chain grows from twelve ordered checks to eighteen, and the tool grows a face:
+service presets that speak the user's language, a remediation script it prints and
+refuses to run, a watch mode for a problem that comes and goes, a long-form explanation
+of every check, and four output modes over one documented set of exit codes.
 
 ### Added
 
-- **Automatic port mapping discovery (step 7).** reachdoc asks the router over UPnP IGD,
+- **Automatic port mapping discovery (step 9).** reachdoc asks the router over UPnP IGD,
   NAT-PMP (RFC 6886) and PCP (RFC 6887) whether it already forwards the port — and, where
   UPnP answers, *to which machine*. A mapping that points at the host that took over the
   DHCP lease is reported as such, as is a router that speaks the protocol and holds no
@@ -20,9 +25,10 @@ the release: fields are added, never removed or repurposed, without incrementing
   external-address request and PCP's `ANNOUNCE` with a zero lifetime. A test inspects
   every datagram and every SOAPAction that leaves the process, because a mapping request
   differs from an address request by two bytes.
-- **`--quiet`.** The verdict alone, on one line, for scripts and cron. The four output
-  modes — the report, `--quiet`, `--json`, `--fix-script` and `--watch` — write different
-  things to one stream, so giving two of them is now a usage error naming both.
+- **`--quiet`.** The verdict alone, on one line, for scripts and cron. The four
+  output-mode flags — `--quiet`, `--json`, `--fix-script` and `--watch` — each replace
+  the report with something else on the same stream, so giving two of them is now a
+  usage error naming both.
 - **`--no-color`**, alongside `--color=never` and `NO_COLOR`. Colour and the marked
   glyph set (`✓ ! ✗ – ·`) follow one decision, since they answer one question: a pipe, a
   file, a CI transcript and `NO_COLOR` all get the plain ASCII glyphs and no escapes.
@@ -75,13 +81,24 @@ the release: fields are added, never removed or repurposed, without incrementing
   two rulesets with two policies, and the IPv6 one is the half nobody writes. An open
   IPv4 policy no longer stands in for a closed IPv6 firewall: each family is reported on
   its own evidence, and a blocked IPv6 port is a failure even when IPv4 is wide open.
-- **Hairpin NAT detection (step 10).** The "works from my phone on mobile data, fails from
+- **Hairpin NAT detection (step 12).** The "works from my phone on mobile data, fails from
   my laptop at home" case: a router that will not turn a packet around from its own
   inside to its own public address. When the external prober has already reached the
   port, the diagnosis is exact — the forward is correct, do not touch it — and the fix is
   a split-horizon answer for the LAN. Without that outside opinion the two possible
   causes are indistinguishable from inside the network, and the check says so. It never
   fails the chain: a missing hairpin stops no visitor.
+- **`--help` lists the whole chain.** Every check appears with the id `--json` reports
+  for it and the title the report prints, which is also the argument `--explain` takes.
+  The listing is generated from the chain rather than written down, so it cannot fall
+  behind it, and three tests hold the help and the README against the program: every
+  flag reachdoc accepts is mentioned in the README, every check appears in both, and the
+  help lists them in chain order.
+- **The README shows the new checks rather than only listing them**, with verbatim
+  transcripts of the port-mapping conversation, a path MTU report, a name resolving into
+  Cloudflare's ranges, the IPv6 firewall on its own evidence and a router that will not
+  hairpin — alongside the JSON schema, the exit codes and the four output modes as
+  tables.
 
 ### Fixed
 
@@ -176,5 +193,5 @@ First release.
 - **No dependencies.** `go.mod` has no `require` block, there is no `go.sum` and no
   vendor directory. CI fails the build if that ever stops being true.
 
-[Unreleased]: https://github.com/johan-becker/reachdoc/compare/v0.1.0...HEAD
+[0.2.0]: https://github.com/johan-becker/reachdoc/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/johan-becker/reachdoc/releases/tag/v0.1.0
