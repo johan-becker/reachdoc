@@ -4,10 +4,21 @@
 Johan Becker. They are **not** licensed to you.
 
 The [Apache License, Version 2.0](LICENSE) that covers this repository grants
-you rights in the **code**. Its own terms say so, in section 6: *"This License
-does not grant permission to use the trade names, trademarks, service marks, or
-product names of the Licensor."* This file spells out what that means in
-practice, so that nobody has to guess.
+you rights in the **code**, and withholds rights in the name expressly. Its own
+terms say so, in section 6:
+
+> Trademarks. This License does not grant permission to use the trade names,
+> trademarks, service marks, or product names of the Licensor, except as
+> required for reasonable and customary use in describing the origin of the Work
+> and reproducing the content of the NOTICE file.
+
+So the licence itself gives you no trade mark rights, with two exceptions that
+are already in that sentence and that you should feel free to rely on: you may
+name reachdoc when you describe where your code came from, and you may — indeed
+must — reproduce the [NOTICE](NOTICE) file, trade mark claim and all, when you
+redistribute. Section 4(d) obliges you to pass NOTICE on with any derivative
+work whose distribution carries one; doing so is never an infringement of the
+mark. This file spells out the rest in practice, so that nobody has to guess.
 
 ## What you may do
 
@@ -50,10 +61,12 @@ mail, and for reasonable uses the answer is usually yes.
 
 ---
 
-*This file records a claim to unregistered rights arising from use. It does not
-by itself create a registered right; registering a mark with the EUIPO or the
-DPMA would be a separate step. Nothing here restricts what the licence grants
-you in the code, and nothing here is a restriction added to the Apache
-License — trade mark rights sit outside the copyright licence entirely.*
+*The short version of this file also lives in [NOTICE](NOTICE), which travels
+with every redistribution of reachdoc. This file records a claim to unregistered
+rights arising from use. It does not by itself create a registered right;
+registering a mark with the EUIPO or the DPMA would be a separate step. Nothing
+here restricts what the licence grants you in the code, and nothing here is a
+restriction added to the Apache License — trade mark rights sit outside the
+copyright licence entirely.*
 
 Copyright © 2026 Johan Becker.
