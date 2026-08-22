@@ -811,7 +811,7 @@ added, never removed or repurposed.
 | `host_interfaces` | `addresses`, `global_ipv6`, `link_local_addresses`, `interface_count` |
 | `ipv6_firewall` | `tools`, `port_allowed`, `ipv4_verdict`, `ipv6_verdict` |
 | `lan_reachability` | `port`, `attempts` (address → `connected`/`refused`/`timeout`/`unreachable`) |
-| `default_gateway` | `gateways` |
+| `default_gateway` | `gateways`, `answered` (the subset that actually answered a probe) |
 | `path_mtu` | `interface`, `interface_mtu`, `route_mtu`, `mtu`, `mss`, `mss_ipv6` |
 | `nat` | `ipv4` and `ipv6`, each with `situation` (`direct`/`single-nat`/`double-nat`/`cgnat`/`unknown`), `egress`, `wan`, `public` and their `_class` |
 | `port_mapping` | `services`, then one object per service (`upnp`, `nat-pmp`, `pcp`) with `available`, `refused`, `external_ip`, `mapping`, `table_readable`, `error` |
@@ -820,8 +820,8 @@ added, never removed or repurposed.
 | `hairpin_nat` | `public_ipv4`, `port`, `outcome` |
 | `dns` | `host`, `resolver`, `a`, `aaaa`, `ttl`, `cname_chain`, `matches_public_ipv4`, `matches_public_ipv6`, `proxied_by`, `compare_resolver`, `compare_a` |
 | `proxied_dns` | `proxied_ipv4`, `proxied_ipv6`, `provider` |
-| `tls` | `server_name`, `version`, `cipher_suite`, `alpn`, `subject`, `issuer`, `not_before`, `not_after`, `san`, `chain_length`, `days_until_expiry`, `handshake_error` |
-| `http` | `status`, `final_url`, `redirect_count`, `chain`, `loop` |
+| `tls` | `server_name`, `proxied_by`, `version`, `cipher_suite`, `alpn`, `subject`, `issuer`, `not_before`, `not_after`, `san`, `chain_length`, `days_until_expiry`, `handshake_error` |
+| `http` | `status`, `final_url`, `redirect_count`, `chain`, `loop`, `hsts`, `server`, `proxied_by` |
 | `dual_stack` | `aaaa_records`, `host_ipv6`, `ipv6_default_route`, `public_ipv6` |
 
 `summary` and `detail` are prose and may be reworded between releases. `id`, `status`
