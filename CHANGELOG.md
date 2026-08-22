@@ -20,6 +20,15 @@ the release: fields are added, never removed or repurposed, without incrementing
   external-address request and PCP's `ANNOUNCE` with a zero lifetime. A test inspects
   every datagram and every SOAPAction that leaves the process, because a mapping request
   differs from an address request by two bytes.
+- **`--quiet`.** The verdict alone, on one line, for scripts and cron. The four output
+  modes — the report, `--quiet`, `--json`, `--fix-script` and `--watch` — write different
+  things to one stream, so giving two of them is now a usage error naming both.
+- **`--no-color`**, alongside `--color=never` and `NO_COLOR`. Colour and the marked
+  glyph set (`✓ ! ✗ – ·`) follow one decision, since they answer one question: a pipe, a
+  file, a CI transcript and `NO_COLOR` all get the plain ASCII glyphs and no escapes.
+- **The JSON schema is documented in the README as a table**, down to the `facts` keys of
+  every check, and the exit codes are documented as the interface they are — with a test
+  asserting that every output mode returns the same code for the same run.
 - **`--fix-script`.** Prints the remediation for the run as a commented script for the
   detected OS — POSIX `sh`, or PowerShell on Windows — with the real `ufw`,
   `firewall-cmd`, `nft`, `pfctl` and `netsh` invocations for the firewall this host

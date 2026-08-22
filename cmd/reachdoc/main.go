@@ -172,6 +172,13 @@ TARGET is a host name, a host:port or a URL:
   reachdoc media.example.com:8096
   reachdoc https://media.example.com
   reachdoc --port 22 192.168.1.50
+  reachdoc --preset jellyfin media.example.com   (the service's own port and gotchas)
+
+Learning and remediation:
+  reachdoc --explain path_mtu     what one check means, at length
+  reachdoc --list-presets         the services reachdoc knows
+  reachdoc --fix-script TARGET    the remediation as a script, printed and never run
+  reachdoc --watch 30s TARGET     only the changes, for a problem that comes and goes
 
 Flags:
 `
