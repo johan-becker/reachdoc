@@ -33,6 +33,11 @@ func watchLoop(ctx context.Context, stdout io.Writer, opts *options, newEnv envF
 		netprobe.Version, opts.parsedTarget, opts.watch)
 
 	code := w.once(ctx)
+	if w.failed {
+		// newEnv performs no I/O, so a failure there is a permanent one.
+		// Retrying it every interval would print the same line for ever.
+		return code
+	}
 	for {
 		select {
 		case <-ctx.Done():

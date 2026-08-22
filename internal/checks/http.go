@@ -108,6 +108,13 @@ func runHTTP(ctx context.Context, env *Env) Result {
 		res.Facts["server"] = server
 		res = res.withDetail("Server: " + server)
 	}
+	if proxy := env.State.Proxy; proxy != "" {
+		// The reverse-proxy step established that this name resolves into
+		// somebody else's ranges, so this status came from their edge. A 5xx
+		// here is theirs reporting on an origin reachdoc has not reached.
+		res.Facts["proxied_by"] = proxy
+		res = res.withDetail(fmt.Sprintf("This answer came from %s, not from this host: the name resolves into their ranges. A 5xx here is the proxy reporting on an origin it could not reach, and the origin is what has to be diagnosed.", proxy))
+	}
 
 	return httpVerdict(res, env, finalStatus, current, len(hops)-1)
 }

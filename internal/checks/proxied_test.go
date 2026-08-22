@@ -2,7 +2,9 @@ package checks
 
 import (
 	"context"
+	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -142,4 +144,41 @@ func TestDNSDoesNotCallAProxiedRecordStale(t *testing.T) {
 	if got.Facts["proxied_by"] != "Cloudflare" {
 		t.Errorf("proxied_by fact = %v", got.Facts["proxied_by"])
 	}
+}
+
+// A half-proxied name has records in both camps. Naming a direct address as
+// one the provider answers on would simply be untrue.
+func TestProxiedNameNamesOnlyTheProxysOwnAddresses(t *testing.T) {
+	env := proxiedEnv(t,
+		fake.Records(300, "104.21.5.7"),
+		fake.Records(300, "2a02:8071:3d1:1a00::50"))
+
+	got := runProxiedName(context.Background(), env)
+
+	for _, line := range got.Detail {
+		if strings.Contains(line, "Cloudflare answers on") && strings.Contains(line, "2a02:8071") {
+			t.Errorf("a direct address was attributed to the proxy: %q", line)
+		}
+	}
+	wantMentions(t, got, "cloudflare answers on 104.21.5.7")
+}
+
+// The steps after the proxy step have to be read differently, and the report
+// has to say so where the reader is looking.
+func TestTheProxyChangesWhatTLSAndHTTPMean(t *testing.T) {
+	env := testEnv(t, "https://media.example.com")
+	env.State.Proxy = "Cloudflare"
+	env.TLS = &fake.TLS{Result: &netprobe.TLSResult{HandshakeErr: "remote error: tls: handshake failure"}}
+
+	tlsResult := runTLS(context.Background(), env)
+	wantMentions(t, tlsResult, "this certificate is cloudflare's")
+	if tlsResult.Facts["proxied_by"] != "Cloudflare" {
+		t.Errorf("proxied_by fact = %v", tlsResult.Facts["proxied_by"])
+	}
+
+	env.HTTP = &fake.HTTPDoer{Responses: map[string]*http.Response{
+		"https://media.example.com/": fake.Response(522, "", map[string]string{"Server": "cloudflare"}),
+	}}
+	httpResult := runHTTP(context.Background(), env)
+	wantMentions(t, httpResult, "this answer came from cloudflare", "the origin is what has to be diagnosed")
 }
