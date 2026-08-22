@@ -205,6 +205,10 @@ type State struct {
 	// Filled in by the default gateway check.
 	Gateways []netprobe.Gateway
 
+	// Filled in by the DNS check.
+	DNSA    []netprobe.IPRecord
+	DNSAAAA []netprobe.IPRecord
+
 	// Filled in by the NAT check.
 	EgressV4 netip.Addr
 	EgressV6 netip.Addr
