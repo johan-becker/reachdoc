@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
@@ -91,5 +92,55 @@ func TestJoinStrings(t *testing.T) {
 		if got := joinStrings(tc.in); got != tc.want {
 			t.Errorf("joinStrings(%v) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestDefaultGatewayNamesLinkLocalRoutersByInterface(t *testing.T) {
+	env := testEnv(t, "http://media.example.com:8096")
+	// A host with tunnels really does have several default routes whose
+	// gateway is written fe80::; only the interface tells them apart.
+	env.Gateways = &fake.Gateways{List: []netprobe.Gateway{
+		fake.Gateway("192.168.1.1", "en0"),
+		fake.Gateway("fe80::", "utun0"),
+		fake.Gateway("fe80::", "utun1"),
+	}}
+	env.Dialer = &fake.Dialer{Outcomes: map[string]netprobe.DialOutcome{
+		"192.168.1.1:80": netprobe.OutcomeConnected,
+	}}
+
+	got := runDefaultGateway(context.Background(), env)
+
+	wantStatus(t, got, StatusPass)
+	// Only the router that answered is named, and the silent tunnels are
+	// explained rather than counted as reachable.
+	if !strings.Contains(got.Summary, "192.168.1.1") || strings.Contains(got.Summary, "fe80::") {
+		t.Errorf("summary = %q, want only the router that answered", got.Summary)
+	}
+	wantMentions(t, got, "fe80::%utun0", "fe80::%utun1", "3 default routes", "tunnel interfaces")
+
+	names, ok := got.Facts["gateways"].([]string)
+	if !ok || len(names) != 3 || names[1] != "fe80::%utun0" || names[2] != "fe80::%utun1" {
+		t.Errorf("gateways fact = %v", got.Facts["gateways"])
+	}
+}
+
+func TestGatewayName(t *testing.T) {
+	tests := []struct {
+		name string
+		gw   netprobe.Gateway
+		want string
+	}{
+		{"ipv4", fake.Gateway("192.168.1.1", "en0"), "192.168.1.1"},
+		{"link-local ipv6 keeps its zone", fake.Gateway("fe80::1", "utun3"), "fe80::1%utun3"},
+		{"link-local without an interface", fake.Gateway("fe80::1", ""), "fe80::1"},
+		{"global ipv6 needs no zone", fake.Gateway("2a02:8071:3d1:1a00::1", "en0"), "2a02:8071:3d1:1a00::1"},
+		{"unique-local needs no zone", fake.Gateway("fd7a:115c:a1e0::", "utun4"), "fd7a:115c:a1e0::"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := GatewayName(tc.gw); got != tc.want {
+				t.Errorf("GatewayName(%v) = %q, want %q", tc.gw, got, tc.want)
+			}
+		})
 	}
 }
