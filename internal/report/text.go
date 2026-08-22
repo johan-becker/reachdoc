@@ -225,11 +225,11 @@ func WriteQuiet(w io.Writer, doc Document, opts Options) error {
 	_, color := glyphFor(doc.Verdict.Status, false)
 	p := printer{b: &strings.Builder{}, color: opts.Color, width: defaultWidth}
 
-	line := p.paint(color, string(doc.Verdict.Status))
+	line := p.paint(color, string(doc.Verdict.Status)) + "  "
 	if doc.Verdict.Title != "" {
-		line += "  " + p.paint(ansiBold, clean(doc.Verdict.Title)) + ":"
+		line += p.paint(ansiBold, clean(doc.Verdict.Title)) + ": "
 	}
-	line += "  " + strings.Join(strings.Fields(clean(doc.Verdict.Cause)), " ")
+	line += strings.Join(strings.Fields(clean(doc.Verdict.Cause)), " ")
 
 	_, err := io.WriteString(w, line+"\n")
 	return err

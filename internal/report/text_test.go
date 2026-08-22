@@ -288,7 +288,7 @@ func TestWriteQuietPrintsOneLine(t *testing.T) {
 	if lines := strings.Count(got, "\n"); lines != 1 {
 		t.Fatalf("quiet mode printed %d lines:\n%s", lines, got)
 	}
-	if !strings.HasPrefix(got, "fail  NAT and CGNAT:") {
+	if !strings.HasPrefix(got, "fail  NAT and CGNAT: This line") {
 		t.Errorf("quiet line = %q", got)
 	}
 	if !strings.Contains(got, "carrier-grade NAT") {
