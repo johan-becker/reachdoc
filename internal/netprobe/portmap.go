@@ -479,6 +479,14 @@ func (s *SystemPortMapper) Discover(ctx context.Context, gateways []Gateway, por
 	}
 	var out []PortMapSupport
 	if s.Exchange != nil {
+		// UPnP goes first because it is the only one of the three that can list
+		// an existing mapping, which is the answer this whole check exists to
+		// produce. Asked last, it got whatever the other two left of the
+		// budget -- and a router that ignores UDP 5351 leaves nothing, so the
+		// one protocol most consumer routers actually speak was never asked.
+		if upnp, ok := s.upnp(ctx, port, proto); ok {
+			out = append(out, upnp)
+		}
 		for _, gw := range gateways {
 			addr := gw.Addr.Unmap().WithZone("")
 			if !addr.Is4() {
@@ -489,9 +497,6 @@ func (s *SystemPortMapper) Discover(ctx context.Context, gateways []Gateway, por
 			out = append(out, s.natpmp(ctx, addr))
 			out = append(out, s.pcp(ctx, addr))
 		}
-		if upnp, ok := s.upnp(ctx, port, proto); ok {
-			out = append(out, upnp)
-		}
 	}
 	if len(out) == 0 {
 		return nil, ErrNotSupported
@@ -499,9 +504,63 @@ func (s *SystemPortMapper) Discover(ctx context.Context, gateways []Gateway, por
 	return out, nil
 }
 
+// natpmpBackoff is the retransmission schedule for NAT-PMP and PCP.
+//
+// RFC 6886 section 3.1 asks for a 250 ms first timeout, doubled on every
+// retry, rather than one long wait, and the reason shows up on any router that
+// ignores UDP 5351: it says nothing at all, so a single five-second shot burns
+// five seconds to learn nothing and leaves none of the step's budget for the
+// protocol that can actually answer the question.
+var natpmpBackoff = []time.Duration{
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+}
+
+// searchTimeout bounds the SSDP search. Responders may wait up to ssdpMX
+// seconds before answering, so it can never be shorter than that.
+func (s *SystemPortMapper) searchTimeout() time.Duration {
+	timeout := s.Timeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	if min := ssdpMX * time.Second; timeout < min {
+		return min
+	}
+	return timeout
+}
+
+// exchangeGateway sends one read-only request to the gateway's mapping port,
+// retransmitting on the schedule above until something answers.
+func (s *SystemPortMapper) exchangeGateway(ctx context.Context, gw netip.Addr, payload []byte) ([]Datagram, error) {
+	addr := netip.AddrPortFrom(gw, natpmpPort).String()
+	var err error
+	for _, attempt := range natpmpBackoff {
+		if ctx.Err() != nil {
+			break
+		}
+		if s.Timeout > 0 && attempt > s.Timeout {
+			// Never wait longer for one datagram than the caller's per-operation
+			// budget: --timeout is what the user asked for.
+			attempt = s.Timeout
+		}
+		actx, cancel := context.WithTimeout(ctx, attempt)
+		var replies []Datagram
+		replies, err = s.Exchange.Exchange(actx, "udp4", addr, payload, 1)
+		cancel()
+		if err == nil && len(replies) > 0 {
+			return replies, nil
+		}
+	}
+	if err == nil {
+		err = fmt.Errorf("no answer from %s", addr)
+	}
+	return nil, err
+}
+
 func (s *SystemPortMapper) natpmp(ctx context.Context, gw netip.Addr) PortMapSupport {
 	sup := PortMapSupport{Service: PortMapNATPMP, Router: gw.String()}
-	replies, err := s.Exchange.Exchange(ctx, "udp4", netip.AddrPortFrom(gw, natpmpPort).String(), EncodeNATPMPExternalAddrRequest(), 1)
+	replies, err := s.exchangeGateway(ctx, gw, EncodeNATPMPExternalAddrRequest())
 	if err != nil || len(replies) == 0 {
 		sup.Notes = append(sup.Notes, "The gateway did not answer NAT-PMP.")
 		if err != nil {
@@ -524,7 +583,7 @@ func (s *SystemPortMapper) natpmp(ctx context.Context, gw netip.Addr) PortMapSup
 
 func (s *SystemPortMapper) pcp(ctx context.Context, gw netip.Addr) PortMapSupport {
 	sup := PortMapSupport{Service: PortMapPCP, Router: gw.String()}
-	replies, err := s.Exchange.Exchange(ctx, "udp4", netip.AddrPortFrom(gw, natpmpPort).String(), EncodePCPAnnounce(gw), 1)
+	replies, err := s.exchangeGateway(ctx, gw, EncodePCPAnnounce(gw))
 	if err != nil || len(replies) == 0 {
 		sup.Notes = append(sup.Notes, "The gateway did not answer PCP.")
 		if err != nil {
@@ -550,7 +609,11 @@ func (s *SystemPortMapper) pcp(ctx context.Context, gw netip.Addr) PortMapSuppor
 // for the external address, then ask whether a mapping for this port exists.
 func (s *SystemPortMapper) upnp(ctx context.Context, port int, proto string) (PortMapSupport, bool) {
 	sup := PortMapSupport{Service: PortMapUPnP}
-	replies, err := s.Exchange.Exchange(ctx, "udp4", ssdpAddr, EncodeSSDPSearch(deviceIGD1, ssdpMX), 4)
+	// The search is bounded on its own, so that a network where nothing answers
+	// multicast cannot spend the budget the gateway probes still need.
+	sctx, cancel := context.WithTimeout(ctx, s.searchTimeout())
+	replies, err := s.Exchange.Exchange(sctx, "udp4", ssdpAddr, EncodeSSDPSearch(deviceIGD1, ssdpMX), 4)
+	cancel()
 	if err != nil || len(replies) == 0 {
 		return sup, false
 	}

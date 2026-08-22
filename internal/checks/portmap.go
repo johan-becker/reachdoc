@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"time"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
 )
@@ -37,7 +38,7 @@ func runPortMapping(ctx context.Context, env *Env) Result {
 			withDetail("Automatic port mapping only exists to punch a hole through a NAT. Without one, the local firewall is the only thing in the way.")
 	}
 
-	cctx, cancel := context.WithTimeout(ctx, env.timeout()*2)
+	cctx, cancel := context.WithTimeout(ctx, portMapBudget(env))
 	defer cancel()
 	supports, err := env.PortMapper.Discover(cctx, env.State.Gateways, port, "tcp")
 	if err != nil || len(supports) == 0 {
@@ -140,6 +141,24 @@ func runPortMapping(ctx context.Context, env *Env) Result {
 		res.Fix = manualForwardFix(env, port)
 		return res
 	}
+}
+
+// portMapBudget sizes the whole discovery so that no protocol can spend
+// another's share of it.
+//
+// The three protocols are probed one after another, and every one of them can
+// meet a router that simply never answers. One timeout covers the SSDP search
+// and the router's HTTP conversation that follows it; one more covers each
+// IPv4 gateway's pair of UDP exchanges. A single fixed budget cut the last
+// protocol off entirely on a host with two default routes.
+func portMapBudget(env *Env) time.Duration {
+	budget := env.timeout() * 2
+	for _, gw := range env.State.Gateways {
+		if gw.Addr.Unmap().Is4() {
+			budget += env.timeout()
+		}
+	}
+	return budget
 }
 
 // mappedResult judges a mapping the router actually reported. The interesting

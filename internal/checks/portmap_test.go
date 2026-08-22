@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/johan-becker/reachdoc/internal/netprobe"
 	"github.com/johan-becker/reachdoc/internal/netprobe/fake"
@@ -208,5 +209,30 @@ func TestPortMappingDoesNotJudgeAMappingWithNothingToCompareItTo(t *testing.T) {
 	wantStatus(t, got, StatusPass)
 	if strings.Contains(strings.ToLower(got.Summary), "not this machine") {
 		t.Errorf("summary = %q, want no verdict about a host whose addresses are unknown", got.Summary)
+	}
+}
+
+// Every gateway gets probed with two UDP protocols before UPnP's SSDP search
+// and HTTP conversation, and one fixed budget for all of them cut the last one
+// off on a host with two default routes.
+func TestPortMappingBudgetGrowsWithTheGateways(t *testing.T) {
+	env := portMapEnv(t, nil)
+	env.Timeout = 5 * time.Second
+
+	one := portMapBudget(env)
+	if one != 15*time.Second {
+		t.Errorf("budget with one gateway = %s, want 15s: two timeouts for UPnP and one for the gateway", one)
+	}
+
+	env.State.Gateways = append(env.State.Gateways, fake.Gateway("192.168.2.1", "enp4s0"))
+	if two := portMapBudget(env); two != one+5*time.Second {
+		t.Errorf("budget with two gateways = %s, want %s", two, one+5*time.Second)
+	}
+
+	// PCP over IPv6 is a firewall question the IPv6 steps answer, so an IPv6
+	// gateway is never probed and must not be paid for.
+	env.State.Gateways = append(env.State.Gateways, fake.Gateway("fe80::1", "enp3s0"))
+	if three := portMapBudget(env); three != one+5*time.Second {
+		t.Errorf("budget = %s, want an IPv6 gateway to add nothing", three)
 	}
 }

@@ -636,3 +636,91 @@ func asUPnPError(err error, target **UPnPError) bool {
 	}
 	return false
 }
+
+// silentGateway answers SSDP and never answers the gateway's mapping port,
+// which is what a router with UPnP on and NAT-PMP off does. It waits for the
+// deadline rather than returning, because that is the only way a UDP probe
+// finds out that nothing is listening.
+type silentGateway struct {
+	answers map[string][][]byte
+
+	sent []string
+}
+
+func (g *silentGateway) Exchange(ctx context.Context, _, addr string, _ []byte, maxReplies int) ([]Datagram, error) {
+	g.sent = append(g.sent, addr)
+	if replies, ok := g.answers[addr]; ok {
+		var out []Datagram
+		for _, reply := range replies {
+			if len(out) >= maxReplies {
+				break
+			}
+			out = append(out, Datagram{Data: reply})
+		}
+		return out, nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The three protocols share one deadline, and UPnP is the only one of them
+// that can list a mapping. A gateway that ignores UDP 5351 used to spend the
+// whole budget on NAT-PMP and PCP, so the protocol most consumer routers
+// actually speak was never asked at all.
+func TestSystemPortMapperAsksUPnPBeforeTheSilentProtocols(t *testing.T) {
+	ex := &silentGateway{answers: map[string][][]byte{ssdpAddr: {[]byte(ssdpRouterReply)}}}
+	doer := &routerDoer{bodies: map[string]string{
+		"http://192.168.1.1:49000/igddesc.xml":                igdDescription,
+		"http://192.168.1.1:49000/igdupnp/control/WANIPConn1": soapNoSuchEntry,
+	}}
+	mapper := &SystemPortMapper{Exchange: ex, HTTP: doer, Timeout: 5 * time.Second}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	got, err := mapper.Discover(ctx, []Gateway{{Addr: netip.MustParseAddr("192.168.1.1")}}, 8096, "tcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+
+	if len(ex.sent) == 0 || ex.sent[0] != ssdpAddr {
+		t.Errorf("the first datagram went to %v, want the SSDP group first", ex.sent)
+	}
+	for _, sup := range got {
+		if sup.Service != PortMapUPnP {
+			continue
+		}
+		if !sup.Available || !sup.TableReadable {
+			t.Fatalf("UPnP support = %+v, want the router's description read", sup)
+		}
+		return
+	}
+	t.Fatalf("no UPnP result at all; the silent gateway ate the whole budget: %+v", got)
+}
+
+// RFC 6886 section 3.1: 250 ms, then double it. One five-second shot at a
+// gateway that says nothing is five seconds spent learning nothing.
+func TestSystemPortMapperRetransmitsRatherThanWaitingOnce(t *testing.T) {
+	// An SSDP answer that is not one gets the UPnP branch out of the way at
+	// once, so what this measures is the gateway probes alone.
+	ex := &silentGateway{answers: map[string][][]byte{ssdpAddr: {[]byte("NOTIFY * HTTP/1.1\r\n\r\n")}}}
+	mapper := &SystemPortMapper{Exchange: ex, Timeout: 300 * time.Millisecond}
+
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = mapper.Discover(ctx, []Gateway{{Addr: netip.MustParseAddr("192.168.1.1")}}, 8096, "tcp")
+	elapsed := time.Since(started)
+
+	var toGateway int
+	for _, addr := range ex.sent {
+		if addr == "192.168.1.1:5351" {
+			toGateway++
+		}
+	}
+	if toGateway != 2*len(natpmpBackoff) {
+		t.Errorf("%d datagrams reached the gateway, want %d: NAT-PMP and PCP each retransmit on the backoff schedule", toGateway, 2*len(natpmpBackoff))
+	}
+	if elapsed > 3*time.Second {
+		t.Errorf("the silent gateway took %s, want the backoff schedule rather than the whole 5s budget", elapsed)
+	}
+}
