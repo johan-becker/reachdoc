@@ -811,3 +811,146 @@ func TestNewSystemPortMapperResolvesTheClientAddress(t *testing.T) {
 		t.Error("NewSystemPortMapper wired no SourceAddrer, so PCP cannot name the client")
 	}
 }
+
+// sourcedExchanger answers with datagrams that carry the address they came
+// from, which is what the production exchanger records and what tells a
+// router's own answer apart from a neighbour's.
+type sourcedExchanger struct {
+	replies map[string][]Datagram
+
+	sent []exchangeCall
+}
+
+func (s *sourcedExchanger) Exchange(_ context.Context, network, addr string, payload []byte, maxReplies int) ([]Datagram, error) {
+	s.sent = append(s.sent, exchangeCall{network: network, addr: addr, payload: append([]byte(nil), payload...)})
+	var out []Datagram
+	for _, reply := range s.replies[addr] {
+		if len(out) >= maxReplies {
+			break
+		}
+		out = append(out, reply)
+	}
+	if len(out) == 0 {
+		return nil, ErrShortDatagram
+	}
+	return out, nil
+}
+
+func datagramFrom(addr string, data []byte) Datagram {
+	return Datagram{From: netip.MustParseAddrPort(addr), Data: data}
+}
+
+// M-SEARCH is unauthenticated multicast: anything on the LAN can answer first.
+// Fetching whatever LOCATION it names makes reachdoc a confused deputy for a
+// GET and a SOAP POST against any host and port the answering device likes.
+func TestUPnPIgnoresASearchAnswerThatPointsSomewhereElse(t *testing.T) {
+	const evil = "HTTP/1.1 200 OK\r\n" +
+		"ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n" +
+		"Location: http://127.0.0.1:8080/desc.xml\r\n\r\n"
+	ex := &sourcedExchanger{replies: map[string][]Datagram{
+		ssdpAddr: {datagramFrom("192.168.1.77:1900", []byte(evil))},
+	}}
+	doer := &routerDoer{bodies: map[string]string{}}
+	mapper := &SystemPortMapper{Exchange: ex, HTTP: doer, Timeout: 50 * time.Millisecond}
+
+	got, err := mapper.Discover(context.Background(), nil, 8096, "tcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(doer.urls) != 0 {
+		t.Fatalf("reachdoc fetched %v on the word of a device that does not own it", doer.urls)
+	}
+	for _, sup := range got {
+		if sup.Service != PortMapUPnP {
+			continue
+		}
+		if sup.Available {
+			t.Errorf("support = %+v, want UPnP not marked available on a spoofed answer", sup)
+		}
+		return
+	}
+	t.Fatal("the rejected answer was not reported at all")
+}
+
+// The router answering for itself is the ordinary case and has to keep working.
+func TestUPnPAcceptsTheAnswerFromTheDeviceThatOwnsIt(t *testing.T) {
+	const control = "http://192.168.1.1:49000/igdupnp/control/WANIPConn1"
+	ex := &sourcedExchanger{replies: map[string][]Datagram{
+		ssdpAddr: {datagramFrom("192.168.1.1:1900", []byte(ssdpRouterReply))},
+	}}
+	doer := &routerDoer{
+		bodies: map[string]string{
+			"http://192.168.1.1:49000/igddesc.xml": igdDescription,
+			control:                                soapMappingResponse,
+		},
+	}
+	mapper := &SystemPortMapper{Exchange: ex, HTTP: doer, Timeout: 50 * time.Millisecond}
+
+	got, err := mapper.Discover(context.Background(), nil, 8096, "tcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, sup := range got {
+		if sup.Service != PortMapUPnP {
+			continue
+		}
+		if !sup.Available || sup.Mapping == nil {
+			t.Fatalf("support = %+v, want the router's own answer read normally", sup)
+		}
+		return
+	}
+	t.Fatal("no UPnP result at all")
+}
+
+// <URLBase> is resolved before the control URL, so a description fetched from
+// the real router can still send the SOAP POST to a metadata service or a
+// loopback admin port.
+func TestUPnPRefusesAControlURLOnAnotherHost(t *testing.T) {
+	doc := strings.Replace(igdDescription,
+		"<specVersion>", "<URLBase>http://169.254.169.254/</URLBase><specVersion>", 1)
+	ex := &sourcedExchanger{replies: map[string][]Datagram{
+		ssdpAddr: {datagramFrom("192.168.1.1:1900", []byte(ssdpRouterReply))},
+	}}
+	doer := &routerDoer{bodies: map[string]string{
+		"http://192.168.1.1:49000/igddesc.xml": doc,
+	}}
+	mapper := &SystemPortMapper{Exchange: ex, HTTP: doer, Timeout: 50 * time.Millisecond}
+
+	if _, err := mapper.Discover(context.Background(), nil, 8096, "tcp"); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, action := range doer.actions {
+		t.Errorf("reachdoc issued %s against a control URL on another host", action)
+	}
+	for _, target := range doer.urls {
+		if strings.Contains(target, "169.254.169.254") {
+			t.Errorf("reachdoc fetched %s", target)
+		}
+	}
+}
+
+// A datagram on UDP 5351 from something that is not the gateway used to be
+// enough to report NAT-PMP as available, because a reply that fails to parse
+// still counted as one.
+func TestGatewayProtocolsIgnoreADatagramFromSomebodyElse(t *testing.T) {
+	ex := &sourcedExchanger{replies: map[string][]Datagram{
+		"192.168.1.1:5351": {datagramFrom("192.168.1.77:5351", natpmpReply(0, 4242, "45.83.12.9"))},
+	}}
+	mapper := &SystemPortMapper{Exchange: ex, Timeout: 20 * time.Millisecond}
+
+	got, err := mapper.Discover(context.Background(), []Gateway{{Addr: netip.MustParseAddr("192.168.1.1")}}, 8096, "tcp")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, sup := range got {
+		switch sup.Service {
+		case PortMapNATPMP, PortMapPCP:
+			if sup.Available {
+				t.Errorf("%s support = %+v, want a datagram from 192.168.1.77 ignored", sup.Service, sup)
+			}
+			if sup.ExternalIP.IsValid() {
+				t.Errorf("%s reported an external address of %s from a spoofed datagram", sup.Service, sup.ExternalIP)
+			}
+		}
+	}
+}
