@@ -464,13 +464,22 @@ func (m PortMapping) String() string {
 type SystemPortMapper struct {
 	Exchange PacketExchanger
 	HTTP     HTTPDoer
-	Timeout  time.Duration
+	// Source resolves this host's own address on the route to the gateway,
+	// which is what a PCP ANNOUNCE has to carry. Without one the field goes
+	// out empty rather than wrong.
+	Source  SourceAddrer
+	Timeout time.Duration
 }
 
 // NewSystemPortMapper wires a port mapper. The HTTP client must not follow
 // redirects and must not use a proxy; the caller in cmd/reachdoc supplies one.
 func NewSystemPortMapper(http HTTPDoer, timeout time.Duration) *SystemPortMapper {
-	return &SystemPortMapper{Exchange: UDPExchanger{Timeout: timeout}, HTTP: http, Timeout: timeout}
+	return &SystemPortMapper{
+		Exchange: UDPExchanger{Timeout: timeout},
+		HTTP:     http,
+		Source:   UDPSourceAddr{},
+		Timeout:  timeout,
+	}
 }
 
 func (s *SystemPortMapper) Discover(ctx context.Context, gateways []Gateway, port int, proto string) ([]PortMapSupport, error) {
@@ -581,9 +590,25 @@ func (s *SystemPortMapper) natpmp(ctx context.Context, gw netip.Addr) PortMapSup
 	return sup
 }
 
+// clientAddr is the address a PCP ANNOUNCE has to carry: this host's own
+// source address on the route to the gateway (RFC 6887 section 7.1), never the
+// gateway's. A server that validates the field answers ADDRESS_MISMATCH to
+// anything else, which reads from here as a router that has PCP broken when in
+// fact it works.
+func (s *SystemPortMapper) clientAddr(ctx context.Context, gw netip.Addr) netip.Addr {
+	if s.Source == nil {
+		return netip.Addr{}
+	}
+	addr, err := s.Source.SourceAddr(ctx, netip.AddrPortFrom(gw, natpmpPort))
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addr.Unmap().WithZone("")
+}
+
 func (s *SystemPortMapper) pcp(ctx context.Context, gw netip.Addr) PortMapSupport {
 	sup := PortMapSupport{Service: PortMapPCP, Router: gw.String()}
-	replies, err := s.exchangeGateway(ctx, gw, EncodePCPAnnounce(gw))
+	replies, err := s.exchangeGateway(ctx, gw, EncodePCPAnnounce(s.clientAddr(ctx, gw)))
 	if err != nil || len(replies) == 0 {
 		sup.Notes = append(sup.Notes, "The gateway did not answer PCP.")
 		if err != nil {

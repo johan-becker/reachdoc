@@ -1,6 +1,7 @@
 package netprobe
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -722,5 +723,91 @@ func TestSystemPortMapperRetransmitsRatherThanWaitingOnce(t *testing.T) {
 	}
 	if elapsed > 3*time.Second {
 		t.Errorf("the silent gateway took %s, want the backoff schedule rather than the whole 5s budget", elapsed)
+	}
+}
+
+// staticSource is a SourceAddrer that answers with one address, and records
+// what it was asked about.
+type staticSource struct {
+	addr netip.Addr
+	err  error
+
+	asked []netip.AddrPort
+}
+
+func (s *staticSource) SourceAddr(_ context.Context, dst netip.AddrPort) (netip.Addr, error) {
+	s.asked = append(s.asked, dst)
+	return s.addr, s.err
+}
+
+// RFC 6887 section 7.1 defines the ANNOUNCE client-address field as "the
+// source IPv4 or IPv6 address used by the PCP client when sending this PCP
+// request". Sending the gateway's address instead earns ADDRESS_MISMATCH from
+// every server that validates the header, which reads from here as a router
+// with PCP broken when in fact PCP works perfectly.
+func TestPCPAnnounceCarriesThisHostsAddressRatherThanTheGateways(t *testing.T) {
+	gw := netip.MustParseAddr("192.168.1.1")
+	source := &staticSource{addr: netip.MustParseAddr("192.168.1.50")}
+	ex := &scriptedExchanger{replies: map[string][][]byte{
+		"192.168.1.1:5351": {pcpReply(0, 0, 0, 4242)},
+	}}
+	mapper := &SystemPortMapper{Exchange: ex, Source: source, Timeout: time.Second}
+
+	if _, err := mapper.Discover(context.Background(), []Gateway{{Addr: gw}}, 8096, "tcp"); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+
+	var announce []byte
+	for _, call := range ex.sent {
+		if len(call.payload) == 24 {
+			announce = call.payload
+		}
+	}
+	if announce == nil {
+		t.Fatal("no PCP ANNOUNCE was sent at all")
+	}
+	want := pcpClientAddr(netip.MustParseAddr("192.168.1.50"))
+	if !bytes.Equal(announce[8:24], want) {
+		t.Errorf("client address = %v, want %v (::ffff:192.168.1.50)", announce[8:24], want)
+	}
+	if bytes.Equal(announce[8:24], pcpClientAddr(gw)) {
+		t.Error("the ANNOUNCE carries the gateway's own address, which is what ADDRESS_MISMATCH is for")
+	}
+	if len(source.asked) == 0 || source.asked[0].Addr() != gw {
+		t.Errorf("the source address was resolved for %v, want the gateway", source.asked)
+	}
+}
+
+// A host whose source address cannot be resolved sends the field empty. An
+// empty field is at worst unhelpful; the gateway's address is actively wrong.
+func TestPCPAnnounceLeavesTheClientAddressEmptyWhenItIsUnknown(t *testing.T) {
+	gw := netip.MustParseAddr("192.168.1.1")
+	ex := &scriptedExchanger{replies: map[string][][]byte{
+		"192.168.1.1:5351": {pcpReply(0, 0, 0, 4242)},
+	}}
+	mapper := &SystemPortMapper{
+		Exchange: ex,
+		Source:   &staticSource{err: ErrNotSupported},
+		Timeout:  time.Second,
+	}
+
+	if _, err := mapper.Discover(context.Background(), []Gateway{{Addr: gw}}, 8096, "tcp"); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	for _, call := range ex.sent {
+		if len(call.payload) != 24 {
+			continue
+		}
+		if !bytes.Equal(call.payload[8:24], make([]byte, 16)) {
+			t.Errorf("client address = %v, want sixteen zero bytes", call.payload[8:24])
+		}
+	}
+}
+
+// The production wiring has to supply the source resolver, or every PCP probe
+// in the field goes out with an empty client address.
+func TestNewSystemPortMapperResolvesTheClientAddress(t *testing.T) {
+	if mapper := NewSystemPortMapper(nil, time.Second); mapper.Source == nil {
+		t.Error("NewSystemPortMapper wired no SourceAddrer, so PCP cannot name the client")
 	}
 }
