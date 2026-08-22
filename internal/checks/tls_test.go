@@ -182,6 +182,44 @@ func TestTLSSelfSignedCertificateFails(t *testing.T) {
 	}
 }
 
+// Every remediation that names the target has to survive an IP literal: no
+// public authority issues a certificate for an address, so "certbot -d
+// 192.168.1.25" is a command that cannot work.
+func TestTLSIPTargetIsNeverToldToRunCertbotForAnAddress(t *testing.T) {
+	cases := map[string]func(t *testing.T) *Env{
+		"self-signed": func(t *testing.T) *Env {
+			leaf := selfSigned(t, certSpec{commonName: "jellyfin", ipAddresses: []net.IP{net.ParseIP("192.168.1.25")}, leaf: true})
+			return tlsEnv(t, nil, leaf)
+		},
+		"untrusted issuer": func(t *testing.T) *Env {
+			ca := newTestCA(t)
+			leaf := ca.issue(t, certSpec{commonName: "jellyfin", ipAddresses: []net.IP{net.ParseIP("192.168.1.25")}})
+			return tlsEnv(t, newTestCA(t), leaf, ca.cert)
+		},
+		"wrong name": func(t *testing.T) *Env {
+			ca := newTestCA(t)
+			leaf := ca.issue(t, certSpec{commonName: "media", dnsNames: []string{"media.example.com"}})
+			return tlsEnv(t, ca, leaf, ca.cert)
+		},
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := build(t)
+			env.Target, _ = ParseTarget("https://192.168.1.25:8443", 0)
+
+			got := runTLS(context.Background(), env)
+
+			wantStatus(t, got, StatusFail)
+			for _, fix := range got.Fix {
+				if strings.Contains(fix, "-d 192.168.1.25") {
+					t.Errorf("fix asks a public CA for a certificate for an address: %q", fix)
+				}
+			}
+			wantMentions(t, got, "dns name")
+		})
+	}
+}
+
 func TestTLSMissingIntermediateFails(t *testing.T) {
 	ca := newTestCA(t)
 	leaf := ca.issue(t, certSpec{commonName: "media.example.com", dnsNames: []string{"media.example.com"}})

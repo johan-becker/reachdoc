@@ -102,16 +102,24 @@ func runTLS(ctx context.Context, env *Env) Result {
 	}
 
 	if err := leaf.VerifyHostname(hostForVerification(env)); err != nil {
-		return res.withStatus(StatusFail, fmt.Sprintf("The certificate is not valid for %s.", env.Target.Host)).
+		res := res.withStatus(StatusFail, fmt.Sprintf("The certificate is not valid for %s.", env.Target.Host)).
 			withDetail(
 				"It is a real certificate, but it was issued for a different name, so browsers reject it before they look at anything else.",
 				"Names on the certificate: "+joinStrings(certNames(leaf)),
 				"Requested name: "+env.Target.Host).
-			withFix(
-				fmt.Sprintf("Reissue the certificate with %s in its subject alternative names.", env.Target.Host),
-				"If several names share the host, list them all: certbot -d example.com -d www.example.com -d media.example.com",
-				"If a reverse proxy sits in front, check that it selects the right certificate for this name; a mismatched default virtual host serves the wrong one.",
-			).withErr(err)
+			withErr(err)
+		if env.Target.IsIP() {
+			return res.withFix(
+				fmt.Sprintf("The target is an address, so the certificate would need %s in its IP subject alternative names. No public authority issues those.", env.Target.Host),
+				"Point a DNS name at this address, then obtain the certificate for that name and connect to it by name.",
+				"Inside a LAN, a certificate from your own CA with this address in its IP SANs works, provided every client trusts that CA.",
+			)
+		}
+		return res.withFix(
+			fmt.Sprintf("Reissue the certificate with %s in its subject alternative names.", env.Target.Host),
+			"If several names share the host, list them all: certbot -d example.com -d www.example.com -d media.example.com",
+			"If a reverse proxy sits in front, check that it selects the right certificate for this name; a mismatched default virtual host serves the wrong one.",
+		)
 	}
 
 	if verifyErr := verifyChain(leaf, probe.Chain, env, now); verifyErr != nil {
@@ -176,15 +184,11 @@ func untrustedChain(res Result, env *Env, leaf *x509.Certificate, chain []*x509.
 	res = res.withErr(verifyErr)
 	switch {
 	case isSelfSigned(leaf):
-		return res.withStatus(StatusFail, "The certificate is self-signed, so no browser will trust it.").
+		res = res.withStatus(StatusFail, "The certificate is self-signed, so no browser will trust it.").
 			withDetail(
 				"A self-signed certificate encrypts the connection but proves nothing, and every client shows a full-page warning before letting anyone past it.",
-				"This is what a service ships with by default, and what a reverse proxy serves when it has no certificate configured for this name.").
-			withFix(
-				fmt.Sprintf("Get a real certificate. With certbot: sudo certbot certonly --standalone -d %s (that needs inbound port 80 to work).", env.Target.Host),
-				"If port 80 cannot be opened, use the DNS-01 challenge instead: it proves ownership through a TXT record and needs no inbound connection at all.",
-				"Caddy and Traefik obtain and renew certificates on their own; putting either in front is often less work than maintaining certbot.",
-			)
+				"This is what a service ships with by default, and what a reverse proxy serves when it has no certificate configured for this name.")
+		return res.withFix(publicCertificateFix(env)...)
 	case len(chain) == 1:
 		return res.withStatus(StatusFail, "The server sent only its own certificate and not the issuing intermediate, so the chain cannot be verified.").
 			withDetail(
@@ -195,14 +199,30 @@ func untrustedChain(res Result, env *Env, leaf *x509.Certificate, chain []*x509.
 				"nginx: ssl_certificate must be the fullchain file. Apache: SSLCertificateChainFile, or a fullchain in SSLCertificateFile.",
 			)
 	default:
-		return res.withStatus(StatusFail, "The certificate is not signed by an authority that clients trust.").
+		res = res.withStatus(StatusFail, "The certificate is not signed by an authority that clients trust.").
 			withDetail(
 				"The chain is complete but ends somewhere no browser recognises: a private CA, an expired root, or an intermediate that does not belong to this leaf.",
-				"Verification error: "+verifyErr.Error()).
-			withFix(
-				fmt.Sprintf("Reissue the certificate from a publicly trusted authority, for example Let's Encrypt: sudo certbot certonly -d %s", env.Target.Host),
-				"If a private CA is deliberate, every client has to be given that CA explicitly; that is a fine choice inside a LAN and never works on the public internet.",
-			)
+				"Verification error: "+verifyErr.Error())
+		return res.withFix(publicCertificateFix(env)...).
+			withFix("If a private CA is deliberate, every client has to be given that CA explicitly; that is a fine choice inside a LAN and never works on the public internet.")
+	}
+}
+
+// publicCertificateFix is how to get a certificate clients trust. For an IP
+// literal that is not "run certbot -d <address>": no public authority issues
+// certificates for IP addresses, so the advice has to be a name first.
+func publicCertificateFix(env *Env) []string {
+	if env.Target.IsIP() {
+		return []string{
+			fmt.Sprintf("No public authority issues certificates for an address, so nothing can make %s trusted as it stands.", env.Target.Host),
+			fmt.Sprintf("Point a DNS name at %s, obtain a certificate for that name (certbot, Caddy or Traefik will), and connect to the service by name.", env.Target.Host),
+			"If this stays inside a LAN, issue the certificate from your own CA with the address in its IP subject alternative names and install that CA on every client.",
+		}
+	}
+	return []string{
+		fmt.Sprintf("Get a certificate from a publicly trusted authority, for example Let's Encrypt. With certbot: sudo certbot certonly --standalone -d %s (that needs inbound port 80 to work).", env.Target.Host),
+		"If port 80 cannot be opened, use the DNS-01 challenge instead: it proves ownership through a TXT record and needs no inbound connection at all.",
+		"Caddy and Traefik obtain and renew certificates on their own; putting either in front is often less work than maintaining certbot.",
 	}
 }
 
