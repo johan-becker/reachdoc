@@ -39,6 +39,7 @@ func runLocalFirewall(ctx context.Context, env *Env) Result {
 
 	var (
 		blockers []netprobe.FirewallStatus
+		allowers []netprobe.FirewallStatus
 		unknowns []netprobe.FirewallStatus
 		detail   []string
 		tools    []string
@@ -52,8 +53,14 @@ func runLocalFirewall(ctx context.Context, env *Env) Result {
 			detail = append(detail, "  "+n)
 		}
 		switch {
-		case st.Active == netprobe.Yes && st.PortAllowed == netprobe.No:
+		case st.PortAllowed == netprobe.No && st.Active == netprobe.Yes:
 			blockers = append(blockers, st)
+		case st.PortAllowed == netprobe.No:
+			// The rules say the port is blocked but whether the tool is even
+			// running could not be established. That is evidence, not proof.
+			unknowns = append(unknowns, st)
+		case st.PortAllowed == netprobe.Yes && st.Active == netprobe.Yes:
+			allowers = append(allowers, st)
 		case st.PortAllowed == netprobe.Unknown:
 			unknowns = append(unknowns, st)
 		}
@@ -61,13 +68,20 @@ func runLocalFirewall(ctx context.Context, env *Env) Result {
 
 	res := Result{Detail: detail, Facts: map[string]any{"tools": tools, "port_allowed": facts}}
 	switch {
-	case len(blockers) > 0:
-		names := make([]string, 0, len(blockers))
+	case len(blockers) > 0 && len(allowers) > 0:
+		// Two tools looking at the same kernel state disagree. One of them is
+		// reading a rule the other cannot see, and there is no way to tell
+		// which from here, so say so rather than picking a side.
+		res.Status = StatusWarn
+		res.Summary = fmt.Sprintf("The local firewall tools disagree about inbound TCP port %d: %s says it is allowed, %s says it is blocked.",
+			port, joinStrings(toolNames(allowers)), joinStrings(toolNames(blockers)))
+		res.Fix = append(res.Fix, "Check the rule lists by hand; the two front ends below are reading the same kernel state and reporting different things.")
 		for _, b := range blockers {
-			names = append(names, b.Tool)
+			res.Fix = append(res.Fix, firewallFix(b.Tool, port)...)
 		}
+	case len(blockers) > 0:
 		res.Status = StatusFail
-		res.Summary = fmt.Sprintf("The local firewall (%s) is blocking inbound TCP port %d.", strings.Join(names, ", "), port)
+		res.Summary = fmt.Sprintf("The local firewall (%s) is blocking inbound TCP port %d.", strings.Join(toolNames(blockers), ", "), port)
 		for _, b := range blockers {
 			res.Fix = append(res.Fix, firewallFix(b.Tool, port)...)
 		}
@@ -83,6 +97,14 @@ func runLocalFirewall(ctx context.Context, env *Env) Result {
 		res.Summary = fmt.Sprintf("The local firewall allows inbound TCP port %d.", port)
 	}
 	return res
+}
+
+func toolNames(statuses []netprobe.FirewallStatus) []string {
+	out := make([]string, 0, len(statuses))
+	for _, st := range statuses {
+		out = append(out, st.Tool)
+	}
+	return out
 }
 
 // firewallFix returns the exact command that opens the port for a given tool.
