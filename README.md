@@ -1212,5 +1212,39 @@ conventions and what a pull request is expected to carry. Vulnerabilities go to
 
 ## 12. License
 
-Apache-2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
-Copyright (c) 2026 Johan Becker.
+reachdoc is **open source**, under the
+[Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) —
+the unmodified licence text, as published by the Apache Software Foundation. It
+is an OSI-approved open-source licence, and the full text is in
+[LICENSE](LICENSE).
+
+**What you may do, without asking anyone:**
+
+- use reachdoc for anything, at any organisation size, in production or out of
+  it, commercially or not;
+- modify it, fork it, and distribute your changes;
+- bundle it inside a closed-source product, or offer it as a hosted, managed,
+  embedded or resold service.
+
+**What the licence asks in return, when you redistribute:**
+
+- keep the copyright, patent, trade mark and attribution notices that are
+  already in the source;
+- include a copy of the licence, and pass on the [NOTICE](NOTICE) file with any
+  distribution that carries one;
+- state prominently, in any file you changed, that you changed it.
+
+**There is a patent grant, and it is mutual.** Section 3 gives every user a
+perpetual, worldwide, royalty-free patent licence from every contributor — and
+withdraws it from anyone who sues over patents in the software.
+
+There is no organisation-size threshold, no separate commercial licence to buy
+and no future change of terms to wait for: the grant is irrevocable and it
+applies to everyone, now.
+
+Contributions are taken under the [Developer Certificate of Origin](DCO) —
+see [CONTRIBUTING.md](CONTRIBUTING.md#contributor-terms).
+
+Copyright © 2026 Johan Becker. "reachdoc" and its logo are trade marks of Johan
+Becker; the code licence grants no rights in them — see
+[TRADEMARKS.md](TRADEMARKS.md).
