@@ -1,12 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/johan-becker/reachdoc/internal/checks"
+	"github.com/johan-becker/reachdoc/internal/report"
 )
 
 // A feature nobody can find is a feature nobody has. These tests hold the two
@@ -87,5 +90,82 @@ func TestHelpListsTheChainInOrder(t *testing.T) {
 			t.Fatalf("check %q is missing from the help after position %d", c.ID(), at)
 		}
 		at += i + len(c.ID())
+	}
+}
+
+// The README's headline transcript is introduced with the word "verbatim", and
+// a reader checks the tool against it. Its closing tally once claimed a
+// composition the reporter cannot produce -- one failure and seventeen not run,
+// when the preset line right above it had plainly skipped. This counts the
+// glyphs of every transcript that ends in a tally, feeds those statuses through
+// the real reporter, and requires the line it prints to be the line the README
+// shows. No socket is opened, so it runs in the empty network namespace CI uses.
+
+// glyphStatus maps the report's status glyphs back to the statuses that print
+// them. It is the inverse of the legend in section 3 of the README.
+var glyphStatus = map[string]checks.Status{
+	"+": checks.StatusPass,
+	"!": checks.StatusWarn,
+	"x": checks.StatusFail,
+	"-": checks.StatusSkip,
+	".": checks.StatusBlocked,
+}
+
+var (
+	consoleBlock = regexp.MustCompile("(?s)```console\n(.*?)```")
+	// A check line is one space, the glyph, two spaces, then the title.
+	// Supporting detail is indented far further and cannot match.
+	glyphRow = regexp.MustCompile(`(?m)^ ([-+!x.])  \S`)
+	tallyRow = regexp.MustCompile(`(?m)^\d+ checks(?:, [^\n]*?)?  \(exit \d+\)$`)
+)
+
+func TestEveryREADMETranscriptTallyMatchesItsOwnGlyphs(t *testing.T) {
+	blocks := consoleBlock.FindAllStringSubmatch(readme(t), -1)
+	if len(blocks) == 0 {
+		t.Fatal("no ```console blocks in the README; this test is watching nothing")
+	}
+
+	target, err := checks.ParseTarget("http://127.0.0.1:8096", 0)
+	if err != nil {
+		t.Fatalf("parsing the transcript's target: %v", err)
+	}
+
+	checked := 0
+	for _, block := range blocks {
+		body := block[1]
+		want := tallyRow.FindString(body)
+		if want == "" {
+			continue
+		}
+		rows := glyphRow.FindAllStringSubmatch(body, -1)
+		if len(rows) == 0 {
+			t.Errorf("a transcript ends in %q and shows no check lines at all", want)
+			continue
+		}
+
+		results := make([]checks.Result, 0, len(rows))
+		for i, row := range rows {
+			results = append(results, checks.Result{
+				ID:     fmt.Sprintf("step_%d", i),
+				Title:  fmt.Sprintf("Step %d", i),
+				Status: glyphStatus[row[1]],
+			})
+		}
+
+		var out strings.Builder
+		doc := report.Build(target, results, time.Unix(0, 0).UTC(), time.Second)
+		if err := report.WriteText(&out, doc, report.Options{Width: 96}); err != nil {
+			t.Fatalf("rendering the reconstructed report: %v", err)
+		}
+		got := tallyRow.FindString(out.String())
+		if got != want {
+			t.Errorf("the README transcript closes with\n  %q\nbut %d check lines with those glyphs make the reporter print\n  %q",
+				want, len(rows), got)
+		}
+		checked++
+	}
+
+	if checked == 0 {
+		t.Fatal("no README transcript ends in a tally line; the pattern has drifted")
 	}
 }
