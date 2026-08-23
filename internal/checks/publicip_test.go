@@ -172,12 +172,12 @@ func TestExternalProbeUsesTheTargetNameForRemoteHosts(t *testing.T) {
 
 // Tailscale is near-universal among self-hosters, and interfaces.go keeps the
 // tailnet address in LANAddrs alongside the RFC 1918 one, sorted numerically:
-// 100.84.4.105 sorts before 192.168.1.25 and used to be the address every fix
+// 100.64.0.1 sorts before 192.168.1.25 and used to be the address every fix
 // line offered as the port-forward target. No router can deliver to it.
 func TestInternalTargetNeverOffersATailnetAddress(t *testing.T) {
 	env := testEnv(t, "http://media.example.com:8096")
 	env.State.LANAddrs = []netip.Addr{
-		netip.MustParseAddr("100.84.4.105"),
+		netip.MustParseAddr("100.64.0.1"),
 		netip.MustParseAddr("192.168.1.25"),
 		netip.MustParseAddr("fd00::5"),
 	}
@@ -192,7 +192,7 @@ func TestInternalTargetNeverOffersATailnetAddress(t *testing.T) {
 func TestInternalTargetFallsBackToAUniqueLocalAddress(t *testing.T) {
 	env := testEnv(t, "http://media.example.com:8096")
 	env.State.LANAddrs = []netip.Addr{
-		netip.MustParseAddr("100.84.4.105"),
+		netip.MustParseAddr("100.64.0.1"),
 		netip.MustParseAddr("fd00::5"),
 	}
 
@@ -206,7 +206,7 @@ func TestInternalTargetFallsBackToAUniqueLocalAddress(t *testing.T) {
 func TestInternalTargetNamesAPublicAddressOverCarrierSpace(t *testing.T) {
 	env := testEnv(t, "http://media.example.com:8096")
 	env.State.LANAddrs = []netip.Addr{
-		netip.MustParseAddr("100.84.4.105"),
+		netip.MustParseAddr("100.64.0.1"),
 		netip.MustParseAddr("203.0.113.10"),
 	}
 
@@ -219,8 +219,8 @@ func TestInternalTargetNamesAPublicAddressOverCarrierSpace(t *testing.T) {
 // nothing at all would be worse than saying the only address there is.
 func TestInternalTargetStillNamesSomething(t *testing.T) {
 	env := testEnv(t, "http://media.example.com:8096")
-	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("100.84.4.105")}
-	if got := internalTarget(env); got != "100.84.4.105" {
+	env.State.LANAddrs = []netip.Addr{netip.MustParseAddr("100.64.0.1")}
+	if got := internalTarget(env); got != "100.64.0.1" {
 		t.Errorf("internalTarget = %q", got)
 	}
 
