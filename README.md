@@ -143,8 +143,11 @@ MOST LIKELY CAUSE
        front), point reachdoc at the reverse proxy's port instead: that is the port the outside
        world actually connects to.
 
-18 checks, 1 failed, 17 not run  (exit 1)
+18 checks, 1 failed, 1 skipped, 16 not run  (exit 1)
 ```
+
+The tally counts all eighteen steps, the preset included: one failure, one skip (no preset
+was named) and the sixteen steps behind the failure.
 
 Nothing after step 1 ran, because nothing after step 1 could have told the truth. Pass
 `--continue` to run the whole chain anyway; the verdict still names the first failure.
@@ -1004,7 +1007,7 @@ quiet screen is itself the finding.
 ```console
 $ reachdoc --watch 5s --color=never --public-ip 203.0.113.10 --compare-resolver=off http://127.0.0.1:8096
 reachdoc 0.2.0  watching http://127.0.0.1:8096/ every 5s. Only changes are printed.
-18:16:12  baseline         fail             18 checks, 1 failed, 17 not run
+18:16:12  baseline         fail             18 checks, 1 failed, 1 skipped, 16 not run
 18:16:47  local_listener   fail -> pass     Port 8096 is listening on all interfaces.
 18:16:47  verdict          fail -> warn     The local firewall state for port 8096 could not be established with certainty.
 ^C
