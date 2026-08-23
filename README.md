@@ -70,9 +70,10 @@ go install github.com/johan-becker/reachdoc/cmd/reachdoc@latest
 
 Go 1.23 or newer, and nothing else. `go.mod` has no `require` block, there is no
 `go.sum` and no vendor directory; the whole program is the standard library and the
-code in this repository. Every push cross-compiles the tree for Linux, macOS, Windows,
-FreeBSD, OpenBSD and NetBSD across `amd64`, `arm64` and `arm`, and runs the tests on
-Linux, macOS and Windows.
+code in this repository. Every push to `main`, and every pull request, cross-compiles
+the tree across ten OS/architecture pairs — `linux/amd64`, `linux/arm64`, `linux/arm`,
+`darwin/amd64`, `darwin/arm64`, `windows/amd64`, `windows/arm64`, `freebsd/amd64`,
+`openbsd/amd64` and `netbsd/amd64` — and runs the tests on Linux, macOS and Windows.
 
 **Run it on the machine that serves the service.** reachdoc reads local sockets, the
 local firewall and the local routing table. Pointed at an IP address that is not one of
@@ -159,7 +160,7 @@ prints their supporting detail as well.
 ## 4. Carrier-grade NAT, the check this exists for
 
 If your ISP has put your line behind carrier-grade NAT, the router's WAN address is in
-`100.64.0.0/10` (RFC 6598), your public IPv4 address is shared with hundreds of other
+`100.64.0.0/10` (RFC 6598), your public IPv4 address is shared with many other
 customers, and **no port forward on your side can ever work**. Every hour spent on
 UPnP, a different router or a firewall rule is wasted. Most guides never mention it,
 and the router's status page shows the address without a word of explanation.
@@ -1113,7 +1114,8 @@ a silently chosen default.
   the chain runs. A hostname target is assumed to be this host, because that is what
   reachdoc is for; nothing can check that assumption from here.
 - **TCP only.** A UDP service (WireGuard, DNS, game servers) is out of scope; nothing
-  in the chain probes UDP. The exception is the router conversation in step 9, which is
+  in the chain probes UDP as a *service*. The exceptions are the router conversation in
+  step 9 and reachdoc's own DNS queries in step 13 (UDP first, TCP on truncation), both
   UDP by protocol and read-only by construction.
 - **reachdoc does not measure a path MTU, it reads one.** Measuring means sending
   don't-fragment probes of decreasing size, which needs a raw socket or a
@@ -1251,6 +1253,6 @@ contribution is licensed under Apache-2.0 on the same terms as the rest of the
 project by default, and contributors keep their copyright — see
 [CONTRIBUTING.md](CONTRIBUTING.md#contributor-terms).
 
-Copyright © 2026 Johan Becker. "reachdoc" and its logo are trade marks of Johan
-Becker; the code licence grants no rights in them — see
+Copyright © 2026 Johan Becker. "reachdoc" and its logo are unregistered trade
+marks of Johan Becker; the code licence grants no rights in them — see
 [TRADEMARKS.md](TRADEMARKS.md).
