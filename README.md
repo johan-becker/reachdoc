@@ -1253,6 +1253,6 @@ contribution is licensed under Apache-2.0 on the same terms as the rest of the
 project by default, and contributors keep their copyright — see
 [CONTRIBUTING.md](CONTRIBUTING.md#contributor-terms).
 
-Copyright © 2026 Johan Becker. "reachdoc" and its logo are unregistered trade
+Copyright © 2026 [Johan Becker](https://johanbecker.com). "reachdoc" and its logo are unregistered trade
 marks of Johan Becker; the code licence grants no rights in them — see
 [TRADEMARKS.md](TRADEMARKS.md).
